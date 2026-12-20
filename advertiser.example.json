@@ -1,0 +1,15 @@
+{
+ "name": "סופר לדוגמה",
+ "store": "סופר לדוגמה, הסופר של השכונה",
+ "voice": "ELEVENLABS_VOICE_ID_1",
+ "style": "radio",
+ "energy": "high",
+ "openers": ["סופר לדוגמה, המבצעים של השבוע!", "רק השבוע בסופר לדוגמה!"],
+ "closer": "short",
+ "closerText": "",
+ "seconds": 20,
+ "count": 0,
+ "categories": ["בשר ועוף", "דגים", "מכולת"],
+ "say": ["ק\"ג=קילו"],
+ "folder": ""
+}

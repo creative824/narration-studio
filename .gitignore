@@ -1,0 +1,27 @@
+# secrets and local settings
+.env
+.env.*
+!.env.example
+voices.json
+secrets.json
+*.key
+*.pem
+# what people make and upload
+output/
+data/
+uploads/
+*.mp3
+*.wav
+*.m4a
+*.webm
+*.pdf
+*.zip
+# python / editor
+__pycache__/
+*.pyc
+*.log
+.venv/
+venv/
+.vscode/
+.idea/
+.claude/settings.local.json

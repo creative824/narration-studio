@@ -1,0 +1,442 @@
+/* Narration Studio - the page. Server: server.py. Three ways in (flyer, text, recording), one shelf of finished clips.
+   An advertiser ("מפרסם") is a saved set of audio and script settings; picking one fills everything in.
+   Every choice has a small play button: the sample is made once on the server and kept. */
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const LS = 'narration-studio-ui';
+  const ui = Object.assign({ tab: 'flyer', ad: '', voice: '', style: 'radio', energy: 'normal', flyer: '', cats: [], opener: '', openerCustom: '', seconds: 20, count: 0,
+    closer: 'short', closerText: '', text: '', takeMode: 'pro' }, (() => { try { return JSON.parse(localStorage.getItem(LS) || '{}'); } catch { return {}; } })());
+  const T = { draft: null, busy: '', err: {}, open: {}, rec: null, saveTimer: 0, dirtyFlyer: null, deskSig: '', shelfSig: '', tableOpen: false };
+  let S = null;
+  const A = new Audio(); let playing = '';
+  const save = () => { try { localStorage.setItem(LS, JSON.stringify(ui)); } catch { /* private mode */ } };
+  const UNITS = [['', 'מחיר'], ['kg', 'לק"ג'], ['unit', 'ליח\''], ['100g', 'ל-100 ג\''], ['pack', 'למארז'], ['liter', 'לליטר']];
+  const CLOSERS = [['short', 'תוקף המבצעים'], ['full', 'תוקף, מלאי וט.ל.ח'], ['custom', 'משפט משלי'], ['none', 'בלי סיום']];
+  const ICON = { play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.5h4.5v15H6zM13.5 4.5H18v15h-4.5z" fill="currentColor"/></svg>',
+    mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+    stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>' };
+
+  function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3800); }
+
+  async function api(path, body, raw) {
+    const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin',
+      headers: body === undefined ? {} : Object.assign({ 'X-NS': '1' }, raw ? {} : { 'Content-Type': 'application/json' }), body: body === undefined ? undefined : raw ? body : JSON.stringify(body) });
+    let j = {};
+    try { j = await r.json(); } catch { /* not json */ }
+    if (r.status === 401 && j.login) { gate(); throw new Error(j.error); }
+    if (!r.ok || j.error) throw new Error(j.error || 'הפעולה נכשלה');
+    return j;
+  }
+
+  function gate(msg) {
+    S = null; clearTimeout(schedule.t);
+    $('top').innerHTML = brand();
+    $('desk').innerHTML = `<div class="gate"><h1>הכניסה בקישור אישי</h1><p>${esc(msg || 'כדי להיכנס פותחים את הקישור שקיבלת. אם הוא לא עובד, מבקשים קישור חדש ממי ששלח אותו.')}</p></div>`;
+    $('shelf').innerHTML = '';
+  }
+
+  // ---------------------------------------------------------------- state
+  const ad = () => (S.profiles || []).find((p) => p.id === ui.ad) || null;
+  const flyer = () => (S.flyers || []).find((f) => f.id === ui.flyer) || (S.flyers || [])[0] || null;
+  const voiceId = () => ((S.voices || []).some((v) => v.id === ui.voice) ? ui.voice : ((S.voices || [])[0] || {}).id || '');
+  const sound = () => ({ voice: voiceId(), style: ui.style, energy: ui.energy, profile: ui.ad });
+  const openerText = () => (ui.opener === '__custom' ? ui.openerCustom : ui.opener);
+
+  function applyAd(p) {
+    if (!p) return;
+    Object.assign(ui, { voice: p.voice || ui.voice, style: p.style || 'radio', energy: p.energy || 'normal', seconds: p.seconds || 20, count: p.count || 0,
+      closer: p.closer || 'short', closerText: p.closerText || '', opener: (p.openers || [])[0] || '', openerCustom: '' });
+    T.draft = null; save();
+  }
+
+  async function refresh(force) {
+    let s;
+    try { s = await api('/api/state'); } catch { return; }
+    if (T.dirtyFlyer) s.flyers = s.flyers.map((f) => (f.id === T.dirtyFlyer.id ? T.dirtyFlyer : f));
+    S = s;
+    const deskSig = JSON.stringify([s.flyers.map((f) => [f.id, f.status]), s.profiles, s.voices.length, s.ready]);
+    const shelfSig = JSON.stringify([s.clips, s.publicUrl]);
+    renderTop();
+    if (force || deskSig !== T.deskSig) { T.deskSig = deskSig; renderDesk(); }
+    if (force || shelfSig !== T.shelfSig) { T.shelfSig = shelfSig; renderShelf(); }
+    schedule();
+  }
+  function schedule() {
+    clearTimeout(schedule.t);
+    const busy = S && (S.clips.some((c) => c.status === 'working') || S.flyers.some((f) => f.status === 'working'));
+    schedule.t = setTimeout(refresh, busy ? 2200 : 25000);
+  }
+
+  // one sample at a time; the button shows it is on its way
+  async function hear(el, body) {
+    if (el.disabled) return;
+    const old = el.innerHTML; el.disabled = true; el.innerHTML = '<span class="spin"></span>';
+    try { const r = await api('/api/preview', body); A.pause(); playing = ''; A.src = r.url; await A.play().catch(() => {}); if (S) renderShelf(); }
+    catch (err) { toast(err.message); }
+    el.disabled = false; el.innerHTML = old;
+  }
+
+  // ---------------------------------------------------------------- top
+  const brand = () => '<div class="brand"><i><b></b><b></b><b></b><b></b></i>אולפן קריינות</div>';
+  function renderTop() {
+    const u = S.usage || { today: 0, cap: 0 }, c = S.credits, n = (x) => Number(x).toLocaleString('he-IL');
+    // with a daily limit of our own the meter shows it; otherwise what is left in the narrator account this month
+    const [text, pct] = u.cap ? [`היום: ${n(u.today)} מתוך ${n(u.cap)} תווים`, u.today / u.cap] : c ? [`נשארו ${n(c.left)} מתוך ${n(c.limit)} תווים החודש`, c.left / (c.limit || 1)] : ['', 0];
+    $('top').innerHTML = `${brand()}${text ? `<div class="meter" title="כל תו שהקריין מקריא נספר ביתרה של ElevenLabs.">${text}<div><span></span></div></div>` : ''}`;
+    const bar = $('top').querySelector('.meter span'); if (bar) bar.style.width = Math.min(100, Math.round(pct * 100)) + '%';
+  }
+
+  // ---------------------------------------------------------------- desk
+  function adsRow() {
+    const cur = ad();
+    return `<div class="ads" role="group" aria-label="מפרסמים">
+      ${(S.profiles || []).map((p) => `<button class="ad" data-a="ad" data-id="${p.id}" aria-pressed="${p.id === ui.ad}"><span class="av">${esc((p.name || '?').trim()[0])}</span><span class="nm">${esc(p.name)}</span></button>`).join('')}
+      <button class="ad new" data-a="ad-new">+ מפרסם חדש</button></div>
+      ${cur ? `<div class="adbar"><span>עובדים על <b>${esc(cur.name)}</b>. הקבצים נשמרים בתיקייה שלו.</span><button class="link" data-a="ad-edit">עריכה</button><button class="link" data-a="ad-keep">לשמור את ההגדרות של עכשיו</button><button class="link" data-a="ad-none">בלי מפרסם</button></div>`
+    : (S.profiles || []).length ? '' : '<div class="adbar">מפרסם זוכר קריין, פתיחים, סיום ואורך, כך שלא מגדירים כל פעם מחדש.</div>'}`;
+  }
+
+  function soundPanel() {
+    const v = voiceId();
+    return `<div class="panel"><span class="lab">קריין. הכפתור ▶ משמיע דוגמה</span>
+      <div class="chips">${(S.voices || []).map((x) => `<span class="voice ${x.id === v ? 'on' : ''}"><button data-a="voice" data-id="${x.id}" aria-pressed="${x.id === v}">${esc(x.label)}</button><button data-a="hear-voice" data-id="${x.id}" aria-label="דוגמה לקול ${esc(x.label)}">▶</button></span>`).join('') || '<span class="hint">אין קולות זמינים כרגע.</span>'}</div>
+      <div class="row"><div><span class="lab">סגנון צליל</span><div class="seg">${Object.entries(S.styles).map(([k, s]) => `<button data-a="set" data-k="style" data-v="${k}" aria-pressed="${ui.style === k}">${esc(s.label)}</button><button class="hear" data-a="hear-style" data-v="${k}" aria-label="דוגמה בסגנון ${esc(s.label)}">▶</button>`).join('')}</div></div>
+      <div><span class="lab">אנרגיה</span><div class="seg">${Object.entries(S.energy).map(([k, l]) => `<button data-a="set" data-k="energy" data-v="${k}" aria-pressed="${ui.energy === k}">${esc(l)}</button>`).join('')}</div></div></div>
+      <p class="hint">${esc((S.styles[ui.style] || {}).hint || '')} הדוגמאות של הסגנון הן אותו משפט, מעובד בשתי הדרכים.</p></div>`;
+  }
+
+  function openersOf(f) {
+    const out = [];
+    ((ad() || {}).openers || []).concat(f.openers || []).forEach((o) => { if (o && !out.includes(o)) out.push(o); });
+    return out;
+  }
+  const notesHtml = (notes, ok) => ((notes || []).length ? `<ul class="notes ${ok === false ? 'bad' : ''}">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : '');
+
+  function flyerPanel() {
+    const f = flyer();
+    const picker = (S.flyers || []).length > 1 ? `<select class="in" data-f="flyer" aria-label="עלון">${S.flyers.map((x) => `<option value="${x.id}" ${f && x.id === f.id ? 'selected' : ''}>${esc(x.store || x.name)}, ${esc((x.created || '').slice(5, 10).split('-').reverse().join('.'))}</option>`).join('')}</select>` : '';
+    const drop = `<label class="drop" data-drop><b>${f ? 'עלון אחר' : 'מעלים עלון מבצעים'}</b><span>PDF או תמונה. המערכת קוראת את המבצעים ומחלקת לקטגוריות.</span><input type="file" data-f="flyer-file" accept="application/pdf,image/png,image/jpeg,image/webp,.pdf" hidden></label>`;
+    const err = T.err.flyer ? `<p class="err">${esc(T.err.flyer)}</p>` : '';
+    if (T.busy === 'flyer') return '<div class="panel"><p><span class="spin"></span> מעלה את העלון…</p></div>';
+    if (!f) return `<div class="panel">${drop}${err}</div>`;
+    if (f.status === 'working') return `<div class="panel"><h2>קורא את העלון</h2><p><span class="spin"></span> ${esc(f.name)}. זה לוקח כחצי דקה.</p></div>`;
+    if (f.status === 'error') return `<div class="panel"><h2>העלון לא נקרא</h2><p class="err">${esc(f.error || '')}</p><div class="acts"><button class="btn line" data-a="flyer-del">להסיר אותו</button></div></div><div class="panel">${drop}</div>`;
+    const on = f.deals.filter((d) => d.on !== false);
+    const cats = f.categories || [];
+    ui.cats = ui.cats.filter((c) => cats.includes(c));
+    const ops = openersOf(f);
+    if (ui.opener !== '__custom' && ui.opener !== '' && !ops.includes(ui.opener)) ui.opener = ops[0] || '';
+    const d = T.draft && T.draft.flyer === f.id ? T.draft : null;
+    const spin = (k) => (T.busy === k ? '<span class="spin"></span>' : '');
+    return `<div class="panel">
+      <div class="flyhead"><h2>${esc((ad() || {}).store || f.store || 'עלון')}</h2>${f.validity ? `<span class="valid">${esc(f.validity)}</span>` : ''}<span class="hint" style="margin:0">${on.length} מבצעים</span><button class="link" data-a="flyer-del">הסרה</button></div>
+      ${picker}
+      <span class="lab">על מה הקטע? בלי בחירה, מכל העלון</span>
+      <div class="chips">${cats.map((c) => `<button class="chip" data-a="cat" data-v="${esc(c)}" aria-pressed="${ui.cats.includes(c)}">${esc(c)}<span class="n">${on.filter((x) => x.category === c).length}</span></button>`).join('')}</div>
+      <details class="table" ${T.tableOpen ? 'open' : ''}><summary>טבלת המבצעים, לתיקון ולסימון</summary>
+        <div class="deals">${cats.map((c) => `<div class="cat-h">${esc(c)}</div>` + f.deals.map((x, i) => (x.category !== c ? '' : `<div class="deal ${x.on === false ? 'off' : ''}" data-i="${i}">
+          <input type="checkbox" data-d="on" ${x.on === false ? '' : 'checked'} aria-label="לכלול את ${esc(x.name)}">
+          <input class="in" data-d="name" value="${esc(x.name)}" aria-label="שם המוצר">
+          <input class="in price" data-d="price" inputmode="decimal" value="${x.price == null ? '' : Number(x.price).toFixed(2)}" aria-label="מחיר">
+          <select class="in" data-d="unit" aria-label="יחידה">${UNITS.map(([k, l]) => `<option value="${k}" ${x.unit === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <div class="tags">${x.qty > 1 ? `<span>${x.qty} ב-</span>` : ''}${(x.badges || []).map((b) => `<b>${esc(b)}</b>`).join('')}${x.details ? `<span>${esc(x.details)}</span>` : ''}${x.limits ? `<span>${esc(x.limits)}</span>` : ''}
+            <select data-d="category" aria-label="קטגוריה">${cats.map((k) => `<option ${k === x.category ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></div></div>`)).join('')).join('')}</div></details>
+      <span class="lab">פתיח</span>
+      <div class="with-play"><select class="in" data-f="opener">${ops.map((o) => `<option value="${esc(o)}" ${ui.opener === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option value="" ${ui.opener === '' ? 'selected' : ''}>שהמערכת תכתוב פתיח</option><option value="__custom" ${ui.opener === '__custom' ? 'selected' : ''}>פתיח משלי…</option></select>
+        <button class="hear" data-a="hear-opener" aria-label="לשמוע את הפתיח בקול שנבחר" ${ui.opener === '' ? 'disabled' : ''}>▶ לשמוע</button></div>
+      ${ui.opener === '__custom' ? `<input class="in gap" data-f="openerCustom" value="${esc(ui.openerCustom)}" placeholder="למשל: מעדני בשר ודגים, המבצעים של השבוע!" maxlength="160" aria-label="פתיח משלי">` : ''}
+      <div class="row"><div><span class="lab">אורך הקטע</span><div class="seg">${S.secondsOptions.map((n) => `<button data-a="set" data-k="seconds" data-v="${n}" aria-pressed="${ui.seconds === n}">${n} שנ'</button>`).join('')}</div></div>
+        <div><span class="lab">כמה מבצעים</span><select class="in" data-f="count"><option value="0">כמה שנכנסים באורך</option>${[1, 2, 3, 4, 5, 6, 8].map((n) => `<option value="${n}" ${ui.count === n ? 'selected' : ''}>${n} מבצעים</option>`).join('')}</select></div>
+        <div><span class="lab">סיום</span><select class="in" data-f="closer">${CLOSERS.map(([k, l]) => `<option value="${k}" ${ui.closer === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+      ${ui.closer === 'custom' ? `<input class="in gap" data-f="closerText" value="${esc(ui.closerText)}" placeholder="משפט הסיום, כמו שהקריין אומר אותו" maxlength="160" aria-label="משפט סיום משלי">` : ''}
+      ${d ? `<div class="draft"><div class="fit"><strong>${d.est} שנ'</strong><span class="${d.est > d.seconds + 0.5 ? 'over' : ''}">צפי, מתוך ${d.seconds}</span><span>${d.n} מבצעים</span><span class="hint" style="margin:0">האורך הסופי נמדד אחרי ההקראה ומתוקן לבד</span></div>
+        <textarea class="in" rows="6" data-f="draftText" maxlength="1500" aria-label="המלל של הקטע">${esc(d.text)}</textarea>
+        <p class="hint">${(d.notes || []).length ? 'Gemini עבר על המלל מול העלון. מה שתוקן:' : 'Gemini עבר על המלל מול העלון ולא מצא מה לתקן.'}</p>${notesHtml(d.notes, d.reviewOk)}</div>` : ''}
+      ${err}${T.busy === 'write' || T.busy === 'each' ? '<p class="hint">כותב את המלל ובודק אותו מול העלון. זה לוקח עד דקה וחצי.</p>' : ''}
+      <div class="acts">${d ? `<button class="btn go" data-a="produce" ${T.busy ? 'disabled' : ''}>${spin('produce')}להפיק קריינות</button><button class="btn line" data-a="write" ${T.busy ? 'disabled' : ''}>${spin('write')}לכתוב מחדש</button>`
+    : `<button class="btn go" data-a="write" ${T.busy ? 'disabled' : ''}>${spin('write')}לכתוב מלל</button>`}
+        <button class="btn line" data-a="each" ${T.busy ? 'disabled' : ''} title="קטע נפרד לכל קטגוריה שסומנה, או לכל הקטגוריות">${spin('each')}קטע לכל קטגוריה</button></div>
+    </div><div class="panel">${drop}</div>`;
+  }
+
+  function textPanel() {
+    return `<div class="panel"><h2>טקסט לקריינות</h2>
+      <textarea class="in" rows="6" data-f="text" maxlength="${S.textMax}" placeholder="כותבים כאן את מה שהקריין יקריא">${esc(ui.text)}</textarea>
+      <p class="hint"><span data-count>${ui.text.length}</span> מתוך ${S.textMax} תווים. לפני ההקראה Gemini עובר על המלל: עברית, מספרים ומחירים במילים. ההערות שלו מופיעות על הקטע.</p>
+      ${T.err.text ? `<p class="err">${esc(T.err.text)}</p>` : ''}
+      <div class="acts"><button class="btn go" data-a="speak" ${T.busy ? 'disabled' : ''}>${T.busy === 'speak' ? '<span class="spin"></span>' : ''}להפיק קריינות</button></div></div>`;
+  }
+
+  function takePanel() {
+    const r = T.rec;
+    return `<div class="panel"><h2>הקלטה שהופכת לקריינות</h2>
+      <div class="seg"><button data-a="set" data-k="takeMode" data-v="pro" aria-pressed="${ui.takeMode === 'pro'}">בקול של הקריין</button><button data-a="set" data-k="takeMode" data-v="own" aria-pressed="${ui.takeMode === 'own'}">בקול שלי, מלוטש</button></div>
+      <p class="hint">${ui.takeMode === 'pro' ? 'הקצב, העצירות וההדגשות שלך, בקול של הקריין שנבחר למטה. דקה של הקלטה נספרת כאלף תווים.' : 'ההקלטה שלך עוברת ניקוי ומאסטרינג. לא נספר במכסה.'}</p>
+      <div class="recrow">${r && r.on ? `<button class="rec on" data-a="rec-stop" aria-label="לעצור ולשלוח">${ICON.stop}</button><div><div class="t" data-rec-t>0:00</div><div class="hint">מקליט. לחיצה עוצרת ושולחת.</div></div>`
+    : `<button class="rec" data-a="rec" ${T.busy ? 'disabled' : ''} aria-label="להתחיל להקליט">${ICON.mic}</button><div><b>${T.busy === 'take' ? 'שולח את ההקלטה…' : 'להקליט עכשיו'}</b><div class="hint">או <label class="link" style="cursor:pointer">להעלות קובץ קול<input type="file" data-f="take-file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.amr,.3gp,.webm,.mp4,.mov" hidden></label>, עד 5 דקות</div></div>`}</div>
+      ${T.err.take ? `<p class="err">${esc(T.err.take)}</p>` : ''}</div>`;
+  }
+
+  function renderDesk() {
+    const tabs = [['flyer', 'עלון מבצעים', 'PDF שהופך לקטעים'], ['text', 'טקסט', 'כותבים, הקריין מקריא'], ['take', 'הקלטה', 'הקול שלך, מקצועי']];
+    const act = document.activeElement, key = act && act.dataset ? act.dataset.f : '', pos = act && act.selectionStart;
+    const deals = $('desk').querySelector('.deals'), scroll = deals ? deals.scrollTop : 0;
+    $('desk').innerHTML = `${adsRow()}
+      <div class="ways" role="tablist">${tabs.map(([k, l, h]) => `<button role="tab" data-a="tab" data-v="${k}" aria-selected="${ui.tab === k}">${l}<small>${h}</small></button>`).join('')}</div>
+      ${!S.ready.narrator ? '<div class="panel"><p class="err" style="margin:0">חסר מפתח ElevenLabs בשרת, אז אי אפשר להפיק קול.</p></div>' : ''}
+      ${ui.tab === 'flyer' ? flyerPanel() : ui.tab === 'text' ? textPanel() : takePanel()}
+      ${soundPanel()}`;
+    if (key && ['text', 'draftText', 'openerCustom', 'closerText'].includes(key)) { const el = $('desk').querySelector(`[data-f="${key}"]`); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* not a text field */ } } }
+    const d2 = $('desk').querySelector('.deals'); if (d2) d2.scrollTop = scroll;
+  }
+
+  // ---------------------------------------------------------------- shelf
+  const secs = (n) => (n == null ? '' : (Math.round(n * 10) / 10).toFixed(1));
+  function dayLabel(d) {
+    const today = new Date(), iso = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+    const y = new Date(today); y.setDate(y.getDate() - 1);
+    return d === iso(today) ? 'היום' : d === iso(y) ? 'אתמול' : d.split('-').reverse().join('.');
+  }
+  function clipBox(c) {
+    if (c.status === 'working') return `<div class="clip work"><div class="play"><span class="spin"></span></div><div class="nm">${esc(c.name)}</div><div class="meta">${esc(c.step || 'בהכנה')}</div></div>`;
+    if (c.status === 'error') return `<div class="clip bad"><button class="play" data-a="clip-del" data-id="${c.id}" aria-label="להסיר מהרשימה">✕</button><div class="nm">${esc(c.name)}</div><div class="meta err" style="margin:0;white-space:normal">${esc(c.error || 'נכשל')}</div></div>`;
+    const open = T.open[c.id], on = playing === c.id && !A.paused;
+    const meta = [c.voiceLabel, (S.styles[c.style] || {}).label, c.deals ? `${c.deals} מבצעים` : '', (c.created || '').slice(11, 16)].filter(Boolean).join(', ');
+    return `<div class="clip"><button class="play ${on ? 'on' : ''}" data-a="play" data-id="${c.id}" aria-label="${on ? 'להשהות' : 'לנגן'} את ${esc(c.name)}">${on ? ICON.pause : ICON.play}</button>
+      <button class="nm" data-a="clip-open" data-id="${c.id}" aria-expanded="${!!open}" title="${esc(c.name)}">${esc(c.name)}</button>
+      <span class="len" title="${c.seconds ? `יעד ${c.seconds} שניות` : 'אורך בשניות'}">${secs(c.dur)}</span><div class="meta">${esc(meta)}</div>
+      ${c.note ? `<div class="warn">${esc(c.note)}</div>` : ''}${(c.warn || []).map((w) => `<div class="warn">${esc(w)}</div>`).join('')}
+      ${playing === c.id ? `<div class="bar"><span data-bar="${c.id}"></span></div>` : ''}
+      ${open ? `<div class="more"><p dir="auto">${esc(c.text || '')}</p>
+        ${(c.notes || []).length ? `<p class="hint">הערות הבדיקה של Gemini:</p>${notesHtml(c.notes)}` : ''}
+        <div class="dl"><a href="/media/${c.id}/mp3?dl=1">MP3</a><a href="/media/${c.id}/wav?dl=1">WAV</a><a href="/media/${c.id}/zip">כל התיקייה (ZIP)</a>
+        ${c.text && c.kind !== 'take' ? `<button data-a="clip-reuse" data-id="${c.id}">להשתמש במלל שוב</button>` : ''}<button data-a="clip-del" data-id="${c.id}">להסיר מהרשימה</button></div>
+        ${(c.checks || []).length ? `<ul class="checks">${c.checks.map((k) => `<li class="${k[0] === '✗' ? 'no' : ''}">${esc(k)}</li>`).join('')}</ul>` : ''}
+        <p class="hint">${esc(S.reminder || '')}${c.profileName ? ` מפרסם: ${esc(c.profileName)}.` : ''}</p></div>` : ''}</div>`;
+  }
+  function renderShelf() {
+    const clips = S.clips || [];
+    const foot = S.publicUrl ? `<p class="hint foot">הכתובת של האולפן כרגע: <span dir="ltr">${esc(S.publicUrl)}</span>. נכנסים אליה עם הקישור האישי.</p>` : '';
+    if (!clips.length) { $('shelf').innerHTML = `<h2>מה שהופק</h2><p class="empty">עוד אין קטעים. הקטע הראשון שתפיק יופיע כאן, עם הורדה של MP3, WAV ותיקייה מלאה.</p>${foot}`; return; }
+    let html = '<h2>מה שהופק</h2>', day = '';
+    clips.forEach((c) => { if (c.date !== day) { day = c.date; html += `<div class="day">${dayLabel(day)}</div>`; } html += clipBox(c); });
+    $('shelf').innerHTML = html + foot;
+  }
+  A.addEventListener('timeupdate', () => { const b = document.querySelector(`[data-bar="${playing}"]`); if (b && A.duration) b.style.width = (A.currentTime / A.duration * 100) + '%'; });
+  ['play', 'pause', 'ended'].forEach((ev) => A.addEventListener(ev, () => { if (S && playing) renderShelf(); }));
+
+  // ---------------------------------------------------------------- advertiser form (audio and script settings only)
+  function adForm(p) {
+    p = p || { name: '', store: '', voice: voiceId(), style: 'radio', energy: ui.energy, openers: [], closer: 'short', closerText: '', seconds: 20, count: 0, categories: [], say: [], folder: '' };
+    const opt = (list, cur) => list.map(([k, l]) => `<option value="${esc(k)}" ${String(cur) === String(k) ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    $('dlg').innerHTML = `<form method="dialog" data-adform="${p.id || ''}"><h2>${p.id ? 'עריכת מפרסם' : 'מפרסם חדש'}</h2>
+      <span class="lab">שם המפרסם</span><input class="in" name="name" value="${esc(p.name)}" maxlength="40" required placeholder="למשל: סופר מזוז">
+      <span class="lab">איך הקריין אומר את שם העסק</span><input class="in" name="store" value="${esc(p.store === p.name ? '' : p.store)}" maxlength="60" placeholder="רק אם שונה מהשם, למשל: מזוז, הסופר של יבנה">
+      <div class="row"><div><span class="lab">קריין</span><select class="in" name="voice">${opt(S.voices.map((v) => [v.id, v.label]), p.voice)}</select></div>
+        <div><span class="lab">סגנון צליל</span><select class="in" name="style">${opt(Object.entries(S.styles).map(([k, s]) => [k, s.label]), p.style)}</select></div>
+        <div><span class="lab">אנרגיה</span><select class="in" name="energy">${opt(Object.entries(S.energy), p.energy)}</select></div></div>
+      <span class="lab">פתיחים, אחד בכל שורה. הראשון הוא ברירת המחדל</span><textarea class="in" name="openers" rows="3" placeholder="מזוז, המבצעים של השבוע!">${esc((p.openers || []).join('\n'))}</textarea>
+      <div class="acts" style="margin-top:8px"><button type="button" class="hear" data-a="hear-ad">▶ לשמוע את הפתיח הראשון בהגדרות האלה</button></div>
+      <div class="row"><div><span class="lab">סיום</span><select class="in" name="closer">${opt(CLOSERS, p.closer)}</select></div>
+        <div><span class="lab">אורך רגיל</span><select class="in" name="seconds">${opt(S.secondsOptions.map((n) => [n, n + ' שניות']), p.seconds)}</select></div>
+        <div><span class="lab">מבצעים בקטע</span><select class="in" name="count">${opt([[0, 'כמה שנכנסים']].concat([1, 2, 3, 4, 5, 6, 8].map((n) => [n, String(n)])), p.count)}</select></div></div>
+      <span class="lab">משפט סיום משלי, כשבוחרים "משפט משלי"</span><input class="in" name="closerText" value="${esc(p.closerText || '')}" maxlength="160">
+      <span class="lab">סדר הקטגוריות המועדף, אחת בכל שורה</span><textarea class="in" name="categories" rows="2" placeholder="בשר ועוף&#10;דגים">${esc((p.categories || []).join('\n'))}</textarea>
+      <span class="lab">הערות הגייה: כתוב=נאמר, אחת בכל שורה</span><textarea class="in" name="say" rows="2" placeholder="מזוז=מָזוּז">${esc((p.say || []).join('\n'))}</textarea>
+      <span class="lab">שם התיקייה לקבצים. ריק: שם המפרסם</span><input class="in" name="folder" value="${esc(p.folder || '')}" maxlength="40">
+      <p class="err" data-dlg-err hidden></p>
+      <div class="acts"><button class="btn go" value="save">לשמור מפרסם</button><button class="btn line" value="cancel" formnovalidate>ביטול</button>${p.id ? '<button class="link" value="delete" formnovalidate style="margin-inline-start:auto">למחוק את המפרסם</button>' : ''}</div></form>`;
+    $('dlg').showModal();
+  }
+  $('dlg').addEventListener('submit', async (e) => {
+    const f = e.target, act = (e.submitter || {}).value, id = f.dataset.adform;
+    if (act === 'cancel') return;
+    e.preventDefault();
+    try {
+      if (act === 'delete') {
+        if (!confirm('למחוק את המפרסם? הקטעים שכבר הופקו נשארים.')) return;
+        await api('/api/profile/delete', { id }); if (ui.ad === id) ui.ad = '';
+      } else {
+        const b = Object.fromEntries(new FormData(f).entries()); b.id = id;
+        const r = await api('/api/profile/save', b); ui.ad = r.profile.id; applyAd(r.profile); toast('המפרסם נשמר');
+      }
+      save(); $('dlg').close(); refresh(true);
+    } catch (err) { const el = f.querySelector('[data-dlg-err]'); el.hidden = false; el.textContent = err.message; }
+  });
+
+  // ---------------------------------------------------------------- actions
+  function scriptBody(f, cats) {
+    return Object.assign({ flyer: f.id, categories: cats, opener: openerText(), closer: ui.closer, closerText: ui.closerText, seconds: ui.seconds, count: ui.count }, sound());
+  }
+  async function flushDeals() {
+    clearTimeout(T.saveTimer);
+    const f = T.dirtyFlyer; if (!f) return;
+    await api('/api/flyer/save', { id: f.id, deals: f.deals }); T.dirtyFlyer = null;
+  }
+  async function run(kind, errKey, fn) {
+    if (T.busy) return;
+    T.busy = kind; T.err[errKey] = ''; renderDesk();
+    try { await fn(); } catch (e) { T.err[errKey] = e.message || 'הפעולה נכשלה'; }
+    T.busy = ''; if (S) await refresh(true);
+  }
+  const write = () => run('write', 'flyer', async () => {
+    const f = flyer(); await flushDeals();
+    const r = await api('/api/script', scriptBody(f, ui.cats));
+    T.draft = { flyer: f.id, script: r.script, n: r.n, text: r.text, auto: r.text, est: r.est, seconds: r.seconds, notes: r.notes, reviewOk: r.reviewOk, label: ui.cats.join(' ו') };
+  });
+  const produce = () => run('produce', 'flyer', async () => {
+    const d = T.draft;
+    await api('/api/clip', Object.assign({ kind: 'flyer', flyer: d.flyer, script: d.script, n: d.n, text: d.text === d.auto ? '' : d.text, seconds: d.seconds, count: ui.count, label: d.label, notes: d.notes }, sound()));
+    T.draft = null; toast('הקטע בהכנה. הוא יופיע ברשימה');
+  });
+  const each = () => run('each', 'flyer', async () => {
+    const f = flyer(); await flushDeals();
+    const cats = ui.cats.length ? ui.cats.slice() : (f.categories || []).slice();
+    if (cats.length > 3 && !confirm(`להפיק ${cats.length} קטעים, אחד לכל קטגוריה?`)) return;
+    for (const c of cats) {
+      const r = await api('/api/script', scriptBody(f, [c]));
+      await api('/api/clip', Object.assign({ kind: 'flyer', flyer: f.id, script: r.script, n: r.n, seconds: r.seconds, count: ui.count, label: c, notes: r.notes }, sound()));
+      await refresh();
+    }
+    toast(`${cats.length} קטעים בהכנה`);
+  });
+  const speak = () => run('speak', 'text', async () => {
+    await api('/api/clip', Object.assign({ kind: 'text', text: ui.text }, sound()));
+    toast('הקטע בהכנה. הוא יופיע ברשימה');
+  });
+  async function uploadFlyer(file) {
+    if (!file) return;
+    await run('flyer', 'flyer', async () => {
+      const r = await api(`/api/flyer/upload?name=${encodeURIComponent(file.name)}&profile=${encodeURIComponent(ui.ad)}`, file, true);
+      ui.flyer = r.id; ui.cats = []; T.draft = null; save();
+    });
+  }
+  async function uploadTake(blob, name) {
+    await run('take', 'take', async () => {
+      const q = new URLSearchParams({ name, mode: ui.takeMode, voice: voiceId(), style: ui.style, energy: ui.energy, profile: ui.ad });
+      await api('/api/take/upload?' + q, blob, true);
+      toast('ההקלטה בעיבוד. היא תופיע ברשימה');
+    });
+  }
+
+  // a Bluetooth headset mic records like a phone call; when one is the default, the device's own mic is used instead
+  const BAD_MIC = /bluetooth|hands-?free|airpods|buds|בלוטות|דיבורית/i;
+  async function startRec() {
+    T.err.take = '';
+    if (!navigator.mediaDevices || !window.MediaRecorder) { T.err.take = 'הדפדפן הזה לא מאפשר הקלטה כאן. אפשר להעלות קובץ במקום.'; return renderDesk(); }
+    try {
+      const want = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 };
+      let stream = await navigator.mediaDevices.getUserMedia({ audio: want });
+      try {
+        const mics = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.label && d.deviceId !== 'default' && d.deviceId !== 'communications');
+        const cur = (stream.getAudioTracks()[0] || {}).label || '', good = mics.find((m) => !BAD_MIC.test(m.label) && !/stereo mix|virtual|loopback/i.test(m.label));
+        if (BAD_MIC.test(cur) && good) { const s2 = await navigator.mediaDevices.getUserMedia({ audio: Object.assign({ deviceId: { exact: good.deviceId } }, want) }); stream.getTracks().forEach((x) => x.stop()); stream = s2; }
+      } catch { /* keep the default mic */ }
+      const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+      const mr = new MediaRecorder(stream, Object.assign({ audioBitsPerSecond: 192000 }, mime ? { mimeType: mime } : {}));
+      const chunks = [], t0 = Date.now();
+      const tick = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000), el = document.querySelector('[data-rec-t]'); if (el) el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; if (s >= 300 && mr.state === 'recording') mr.stop(); }, 500);
+      mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      mr.onstop = () => {
+        stream.getTracks().forEach((x) => x.stop()); clearInterval(tick);
+        const type = mr.mimeType || mime || 'audio/webm', sec = (Date.now() - t0) / 1000;
+        T.rec = null;
+        if (sec < 1.5) { T.err.take = 'ההקלטה קצרה מדי.'; return renderDesk(); }
+        uploadTake(new Blob(chunks, { type }), 'rec.' + (type.includes('mp4') ? 'm4a' : 'webm'));
+      };
+      mr.start(1000);
+      T.rec = { on: true, mr };
+      renderDesk();
+    } catch (e) {
+      T.err.take = e && e.name === 'NotAllowedError' ? 'אין הרשאה למיקרופון. מאשרים אותה בדפדפן, או מעלים קובץ.' : 'המיקרופון לא נפתח. אפשר להעלות קובץ במקום.';
+      renderDesk();
+    }
+  }
+
+  document.addEventListener('click', async (e) => {
+    const el = e.target.closest('[data-a]'); if (!el || !S) return;
+    const a = el.dataset.a, id = el.dataset.id;
+    if (a === 'tab') { ui.tab = el.dataset.v; save(); return renderDesk(); }
+    if (a === 'set') { const k = el.dataset.k; ui[k] = k === 'seconds' ? Number(el.dataset.v) : el.dataset.v; if (k === 'seconds') T.draft = null; save(); return renderDesk(); }
+    if (a === 'voice') { ui.voice = id; save(); return renderDesk(); }
+    if (a === 'hear-voice') return hear(el, { voice: id, style: ui.style, energy: ui.energy });
+    if (a === 'hear-style') return hear(el, { voice: voiceId(), style: el.dataset.v, energy: ui.energy });
+    if (a === 'hear-opener') { const t = openerText(); if (!t.trim()) return toast('כותבים קודם פתיח'); return hear(el, { voice: voiceId(), style: ui.style, energy: ui.energy, text: t }); }
+    if (a === 'hear-ad') { const f = new FormData(el.closest('form')); return hear(el, { voice: f.get('voice'), style: f.get('style'), energy: f.get('energy'), text: String(f.get('openers') || '').split('\n').map((x) => x.trim()).filter(Boolean)[0] || '' }); }
+    if (a === 'ad') { ui.ad = id; applyAd(ad()); return renderDesk(); }
+    if (a === 'ad-none') { ui.ad = ''; save(); return renderDesk(); }
+    if (a === 'ad-new') return adForm(null);
+    if (a === 'ad-edit') return adForm(ad());
+    if (a === 'ad-keep') {
+      const p = ad(); if (!p) return;
+      const f = flyer(), op = openerText();
+      const openers = op ? [op].concat((p.openers || []).filter((o) => o !== op)) : p.openers;
+      const order = f && f.categories && ui.cats.length ? ui.cats.concat(f.categories.filter((c) => !ui.cats.includes(c))) : p.categories;
+      try { await api('/api/profile/save', Object.assign({}, p, { voice: voiceId(), style: ui.style, energy: ui.energy, seconds: ui.seconds, count: ui.count, closer: ui.closer, closerText: ui.closerText, openers, categories: order })); toast(`ההגדרות נשמרו ל${p.name}`); refresh(true); }
+      catch (err) { toast(err.message); }
+      return;
+    }
+    if (a === 'cat') { const v = el.dataset.v; ui.cats = ui.cats.includes(v) ? ui.cats.filter((c) => c !== v) : ui.cats.concat(v); T.draft = null; save(); return renderDesk(); }
+    if (a === 'write') return write();
+    if (a === 'produce') return produce();
+    if (a === 'each') return each();
+    if (a === 'speak') return speak();
+    if (a === 'flyer-del') { const f = flyer(); if (!f || !confirm('להסיר את העלון מהרשימה?')) return; try { await api('/api/flyer/delete', { id: f.id }); } catch (err) { toast(err.message); } ui.flyer = ''; T.draft = null; T.dirtyFlyer = null; return refresh(true); }
+    if (a === 'rec') return startRec();
+    if (a === 'rec-stop') { if (T.rec && T.rec.on) { T.rec.on = false; T.rec.mr.stop(); } return; }
+    if (a === 'play') {
+      if (playing === id) { if (A.paused) A.play().catch(() => {}); else A.pause(); return; }
+      playing = id; A.src = `/media/${id}/mp3`; A.play().catch(() => toast('הקובץ לא נטען')); return renderShelf();
+    }
+    if (a === 'clip-open') { T.open[id] = !T.open[id]; return renderShelf(); }
+    if (a === 'clip-reuse') { const c = S.clips.find((x) => x.id === id); if (c) { ui.text = c.text || ''; ui.tab = 'text'; save(); renderDesk(); window.scrollTo({ top: 0 }); } return; }
+    if (a === 'clip-del') { if (!confirm('להסיר את הקטע מהרשימה? התיקייה שלו נשארת שמורה.')) return; if (playing === id) { A.pause(); playing = ''; } try { await api('/api/clip/delete', { id }); } catch (err) { toast(err.message); } return refresh(true); }
+  });
+
+  document.addEventListener('input', (e) => {
+    const el = e.target, k = el.dataset && el.dataset.f;
+    if (k === 'text') { ui.text = el.value; const c = document.querySelector('[data-count]'); if (c) c.textContent = el.value.length; save(); }
+    if (k === 'draftText' && T.draft) T.draft.text = el.value;
+    if (k === 'openerCustom' || k === 'closerText') { ui[k] = el.value; save(); }
+  });
+  document.addEventListener('change', (e) => {
+    const el = e.target, k = el.dataset && el.dataset.f;
+    if (k === 'flyer-file') return uploadFlyer(el.files[0]);
+    if (k === 'take-file') { const f = el.files[0]; if (f) uploadTake(f, f.name); return; }
+    if (k === 'flyer') { ui.flyer = el.value; ui.cats = []; T.draft = null; save(); return renderDesk(); }
+    if (k === 'opener' || k === 'closer') { ui[k] = el.value; T.draft = null; save(); return renderDesk(); }
+    if (k === 'openerCustom' || k === 'closerText') { T.draft = null; return; }
+    if (k === 'count') { ui.count = Number(el.value); T.draft = null; save(); return renderDesk(); }
+    const row = el.closest('.deal'), dk = el.dataset && el.dataset.d, f = S && flyer();
+    if (row && dk && f) {
+      const d = f.deals[Number(row.dataset.i)];
+      if (dk === 'on') { d.on = el.checked; row.classList.toggle('off', !el.checked); }
+      else if (dk === 'price') { const n = parseFloat(String(el.value).replace(',', '.')); if (isFinite(n)) d.price = n; }
+      else d[dk] = el.value;
+      T.dirtyFlyer = f; T.draft = null; T.tableOpen = true;
+      clearTimeout(T.saveTimer); T.saveTimer = setTimeout(() => flushDeals().catch((err) => toast(err.message)), 900);
+      if (dk === 'category' || dk === 'on') renderDesk();
+    }
+  });
+  document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('details.table')) T.tableOpen = e.target.open; }, true);
+  ['dragover', 'dragleave', 'drop'].forEach((ev) => document.addEventListener(ev, (e) => {
+    const z = e.target.closest && e.target.closest('[data-drop]'); if (!z) return;
+    e.preventDefault(); z.classList.toggle('over', ev === 'dragover');
+    if (ev === 'drop' && e.dataTransfer.files[0]) uploadFlyer(e.dataTransfer.files[0]);
+  }));
+
+  // ---------------------------------------------------------------- entry: the link's #k=<token> becomes a cookie
+  (async function start() {
+    const m = /[#&]k=([A-Za-z0-9_-]{24,100})/.exec(location.hash);
+    if (m) {
+      history.replaceState(null, '', location.pathname);
+      try { await api('/api/login', { token: m[1] }); } catch (e) { return gate(e.message); }
+    }
+    try { S = await api('/api/state'); } catch { return; }
+    if (ui.ad && !ad()) ui.ad = '';
+    refresh(true);
+  })();
+})();
