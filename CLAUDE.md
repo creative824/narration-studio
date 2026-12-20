@@ -33,7 +33,7 @@ No build step, no framework: Python standard library server + three static files
 | `server.py` | HTTP server, routes, jobs, per-person state, output folders, access |
 | `engine.py` | ElevenLabs calls (TTS, voice changer), ffmpeg mastering, delivery checks |
 | `deals.py` | flyer → deals (Gemini vision), script writing, review, fitting lines to a length |
-| `hebrew.py` | Hebrew numbers → words, spoken prices (`say_price(77.9, 'kg')` → "שבעים ושבעה תשעים לקילו") |
+| `hebrew.py` | Hebrew reading rules, deterministic: `finalize(text, rows)` = digits→words with gender agreement, `fix_agreement`, abbreviations, pronunciation rows; `say_price(77.9, 'kg')` → "שבעים ושבע תשעים לקילו". Rules: `docs/hebrew-reading-rules.md`; tests: `python -m unittest discover tests` |
 | `gemini.py` | tiny Gemini client |
 | `pdf_render.py` | renders PDF pages to PNG; run as its own `python -I` process because the PDF is untrusted |
 | `config.py` | `.env` loader; `python config.py add <name>` creates a personal link token |
@@ -46,7 +46,7 @@ No build step, no framework: Python standard library server + three static files
 `POST /api/script` (write + review copy, free) · `POST /api/clip` (`kind: flyer | text`) ·
 `POST /api/take/upload?name=&mode=pro|own&voice=&style=&energy=&profile=` (raw body) ·
 `POST /api/preview` (cached sample of a voice / style / opener) · `/api/profile/save` · `/api/profile/delete` ·
-`/api/clip/delete` · `GET /media/<clip id>/mp3|wav|zip` · `GET /media/preview/<key>-<style>`.
+`/api/clip/delete` · `/api/clip/redo {id,text}` (corrected text, same folder, ` v2` suffix) · `/api/spoken` · `/api/say/save` `/api/say/add` (pronunciation lists) · `GET /media/<clip id>/mp3|wav|zip` · `GET /media/preview/<key>-<style>`.
 Every POST must carry the header `X-NS: 1`.
 
 ## Rules that matter

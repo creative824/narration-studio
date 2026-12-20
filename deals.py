@@ -114,6 +114,9 @@ def read_flyer(path, hint=''):
             'openers': [' '.join(str(o).split())[:120] for o in (res.get('openers') or []) if str(o).strip()][:4]}
 
 
+GENERAL_OPENER = 'המבצעים של השבוע הגיעו, בואו לחסוך!'      # not tied to any store: about three seconds, energetic
+
+
 def default_openers(flyer):
     store = flyer.get('store') or 'החנות'
     base = [f'{store}, המבצעים של השבוע!', f'רק השבוע ב{store}!', f'ב{store} המחירים יורדים!']
@@ -121,7 +124,7 @@ def default_openers(flyer):
     for o in (flyer.get('openers') or []) + base:
         if o not in out:
             out.append(o)
-    return out[:7]
+    return out[:6] + [GENERAL_OPENER]
 
 
 # ---------------------------------------------------------------- the script
@@ -173,10 +176,11 @@ def deal_line(d):
 
 def _spoken(t):
     """whatever still is not words after Gemini: digits and symbols go through the local rules."""
-    t = re.sub(r'[*#"“”`]', '', ' '.join(str(t or '').split()))
+    t = hebrew.expand_abbreviations(' '.join(str(t or '').split()))      # before the quotes go: ע"ע, ק"ג
+    t = re.sub(r'[*#"“”`]', '', t)
     if re.search(r'[\d₪%]', t):
         t = hebrew.local_prepare(t)
-    return t.strip()
+    return hebrew.fix_agreement(t).strip()
 
 
 def write_script(flyer, deals, opener='', closer='short', tone='normal', brief=False):

@@ -154,3 +154,7 @@ details.table summary { font-weight: 600; cursor: pointer; padding: 6px 0; }
 .seg .hear { min-height: 38px; min-width: 34px; border: 0; padding: 0 8px; font-size: 11px; border-radius: 8px; }
 .hear:disabled { opacity: .5; }
 .foot { margin-top: 18px; word-break: break-all; }
+
+/* pronunciation rows and the "as sent to the narrator" line */
+.sayrow { display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 6px; margin-bottom: 6px; align-items: center; }
+.spoken { background: var(--soft); border-radius: 10px; padding: 8px 12px; margin: 0; font-size: 14.5px; min-height: 1.6em; white-space: pre-wrap; }

@@ -77,7 +77,7 @@ def read_state(user):
             s = json.load(f)
     except (OSError, ValueError):
         s = {}
-    for k, v in (('profiles', []), ('flyers', []), ('clips', []), ('rate', {})):
+    for k, v in (('profiles', []), ('flyers', []), ('clips', []), ('rate', {}), ('say', [])):
         s.setdefault(k, v)
     return s
 
@@ -157,12 +157,7 @@ def clean_profile(b, old=None):
     if not name:
         raise Refuse('צריך שם למפרסם')
     lines = lambda k, n, m: [' '.join(str(x).split())[:m] for x in (b.get(k) if isinstance(b.get(k), list) else str(b.get(k) or '').split('\n')) if str(x).strip()][:n]   # noqa: E731
-    say = []
-    for row in lines('say', 30, 120):                      # "written=spoken", one per line
-        if '=' in row:
-            a, c = row.split('=', 1)
-            if a.strip() and c.strip():
-                say.append(a.strip() + '=' + c.strip())
+    say = clean_say_rows(b.get('say') if isinstance(b.get('say'), list) else str(b.get('say') or ''))
     try:
         count = max(0, min(12, int(b.get('count') or 0)))
     except (TypeError, ValueError):
@@ -183,12 +178,14 @@ def safe_name(t, limit=70):
     return t or 'קריינות'
 
 
-def apply_say(text, profile):
-    """the profile's pronunciation notes: every "written=spoken" pair is swapped in before the narrator reads."""
-    for row in (profile or {}).get('say') or []:
-        a, c = row.split('=', 1)
-        text = text.replace(a, c)
-    return text
+def say_rows(me, profile):
+    """pronunciation rows in priority order: this advertiser's, then the room's global list."""
+    return list((profile or {}).get('say') or []) + list(read_state(me['name']).get('say') or [])
+
+
+def apply_say(text, profile, me=None):
+    """digits to words, number/noun agreement, abbreviations and the pronunciation rows: what the narrator is sent."""
+    return hebrew.finalize(text, say_rows(me, profile) if me else (profile or {}).get('say'))
 
 
 # ---------------------------------------------------------------- clips
@@ -218,11 +215,12 @@ def new_clip(me, kind, title, profile, **fields):
     return clip
 
 
-def finish(me, clip, folder, raw, text, spoken, settings, source=None, tempo=1.0):
+def finish(me, clip, folder, raw, text, spoken, settings, source=None, tempo=1.0, base=None):
     """master the narrator's raw audio into the job folder and write everything that belongs with it."""
-    name = os.path.basename(folder)
+    name = base or os.path.basename(folder)
+    sfx = (' ' + name[len(os.path.basename(folder)):].strip()) if base and base != os.path.basename(folder) else ''     # " v2" for a re-read
     st = engine.master(raw, os.path.join(folder, name), clip['style'], clip.get('voice') or '', tempo)
-    with open(os.path.join(folder, 'מלל.txt'), 'w', encoding='utf-8') as f:
+    with open(os.path.join(folder, f'מלל{sfx}.txt'), 'w', encoding='utf-8') as f:
         f.write(text.strip() + '\n')
         if spoken and spoken.strip() != text.strip():
             f.write('\n--- כפי שנשלח לקריין ---\n' + spoken.strip() + '\n')
@@ -230,15 +228,15 @@ def finish(me, clip, folder, raw, text, spoken, settings, source=None, tempo=1.0
                     style=engine.STYLES[clip['style']]['label'], energy=engine.ENERGY[clip.get('energy') or 'normal']['label'],
                     duration=st['dur'], loudness_lufs=st['lufs'], true_peak_db=st['peak'], lra=st['lra'], bass_db=st.get('bass'), tempo=round(tempo, 3),
                     delivery_checks=st.get('checks') or [], narrator_source='ElevenLabs MP3 192 kbps, decoded and processed from there', before_delivery=REMINDER)
-    with open(os.path.join(folder, 'הגדרות.json'), 'w', encoding='utf-8') as f:
+    with open(os.path.join(folder, f'הגדרות{sfx}.json'), 'w', encoding='utf-8') as f:
         json.dump(settings, f, ensure_ascii=False, indent=1)
     if source and os.path.isfile(source[0]) and not any(x.startswith('מקור') for x in os.listdir(folder)):
         shutil.copyfile(source[0], os.path.join(folder, 'מקור - ' + safe_name(os.path.splitext(source[1])[0], 50) + os.path.splitext(source[0])[1].lower()))
     return st
 
 
-def done(me, clip, folder, st, **fields):
-    name = os.path.basename(folder)
+def done(me, clip, folder, st, base=None, **fields):
+    name = base or os.path.basename(folder)
     update_item(me['name'], 'clips', clip['id'], status='ready', step='', folder=folder, file=name, dur=st['dur'],
                 stats={k: st.get(k) for k in ('lufs', 'peak', 'lra', 'bass')}, warn=st.get('warn') or [], checks=st.get('checks') or [],
                 made=now(), **fields)
@@ -304,7 +302,7 @@ def clip_from_text(me, b):
         step(me, clip, 'בודק את המלל')
         rv = dealsmod.review(text)
         update_item(me['name'], 'clips', clip['id'], notes=rv['notes'], reviewOk=rv['ok'])
-        spoken = apply_say(rv['fixed'], profile)
+        spoken = apply_say(rv['fixed'], profile, me)
         folder = job_folder(profile, clip['name'])
         with tempfile.TemporaryDirectory(prefix='ns-') as tmp:
             raw = os.path.join(tmp, 'raw.mp3')
@@ -353,6 +351,7 @@ def make_script(me, b):
     for ln, t in zip(script['lines'], fx[1:-1]):
         if ln.get('say') and ln['say'] not in t:                 # a reviewer may polish the wording, never the price
             continue
+        t = hebrew.fix_agreement(t)
         ln.update(text=t, words=hebrew.words(t))
     rate = s['rate'].get(voice) or dealsmod.WORDS_PER_SEC
     n = dealsmod.fit(script, seconds, rate, count)
@@ -410,7 +409,7 @@ def clip_from_flyer(me, b):
                     rv = dealsmod.review(edited, [d for d in fl['deals'] if d.get('on') is not False][:40], seconds, rate)
                     notes[:] = rv['notes']
                     fixed[0] = rv['fixed']
-                spoken = apply_say(fixed[0] if edited else text, profile)
+                spoken = apply_say(fixed[0] if edited else text, profile, me)
                 step(me, clip, 'הקריין מקריא' + (f' (ניסיון {tries})' if tries > 1 else ''))
                 say_paid(me, spoken, voice, raw, clip['energy'])
                 wav = os.path.join(tmp, 'raw.wav')
@@ -445,6 +444,63 @@ def clip_from_flyer(me, b):
         done(me, clip, folder, st, text=text, spoken=spoken, deals=len(used), tries=tries, note=note, notes=notes)
     guard(me, clip, work)
     return {'ok': True, 'id': clip['id']}
+
+
+def clip_redo(me, b):
+    """POST /api/clip/redo {id, text}: the person corrected the text after hearing the clip. Same folder, the files get a version suffix
+    (" v2", " v3"); the earlier versions stay. The text is read as written (numbers and pronunciation rows applied); length is only nudged in speed."""
+    s = read_state(me['name'])
+    old = next((c for c in s['clips'] if c['id'] == b.get('id') and c.get('status') == 'ready' and c.get('kind') != 'take'), None)
+    text = (b.get('text') or '').strip()
+    if not old or not old.get('folder') or not os.path.isdir(old['folder']):
+        raise Refuse('הקטע המקורי לא נמצא')
+    if not text:
+        raise Refuse('צריך טקסט להקראה')
+    if len(text) > TEXT_MAX:
+        raise Refuse(f'הטקסט ארוך מדי ({len(text)} תווים). המקסימום הוא {TEXT_MAX}')
+    root = re.sub(r' v\d+$', '', old['file'])
+    n = 2
+    while os.path.exists(os.path.join(old['folder'], f'{root} v{n}.mp3')):
+        n += 1
+    base = f'{root} v{n}'
+    profile = find_profile(s, old.get('profile'))
+    voice = old.get('voice') or pick_voice({}, profile)
+    allow(me, len(text))
+    clip = new_clip(me, old['kind'], base, profile, voice=voice, voiceLabel=old.get('voiceLabel'), style=old.get('style') or 'radio', energy=old.get('energy') or 'normal',
+                    seconds=old.get('seconds'), flyer=old.get('flyer'), text=text)
+
+    def work():
+        folder = old['folder']
+        spoken = apply_say(text, profile, me)
+        with tempfile.TemporaryDirectory(prefix='ns-') as tmp:
+            raw = os.path.join(tmp, 'raw.mp3')
+            step(me, clip, 'הקריין מקריא')
+            say_paid(me, spoken, voice, raw, clip['energy'])
+            tempo = 1.0
+            if old.get('seconds'):
+                wav = os.path.join(tmp, 'raw.wav')
+                engine.to_wav(raw, wav)
+                body = engine.measure(wav, list(engine.TRIM))['dur'] or engine.duration(wav)
+                room = old['seconds'] - 2 * engine.PAD - 0.1
+                if body > room:
+                    tempo = min(1.10, body / room)
+            step(me, clip, 'מאסטרינג')
+            st = finish(me, clip, folder, raw, text, spoken, {'target_seconds': old.get('seconds'), 'text_edited_by_hand': True, 'version_of': old['file']},
+                        tempo=tempo, base=base)
+        done(me, clip, folder, st, base=base, spoken=spoken)
+    guard(me, clip, work)
+    return {'ok': True, 'id': clip['id']}
+
+
+def clean_say_rows(rows):
+    out = []
+    for r in (rows if isinstance(rows, list) else str(rows or '').split('\n'))[:200]:
+        r = ' '.join(str(r).split())[:120]
+        if '=' in r:
+            a, c = r.split('=', 1)
+            if a.strip() and c.strip():
+                out.append(a.strip() + '=' + c.strip())
+    return out
 
 
 def clip_from_take(me, q, stream, length):
@@ -595,7 +651,7 @@ def public_state(me):
               | {'openers': dealsmod.default_openers(f) if f.get('status') == 'ready' else []} for f in s['flyers']]
     clips = [{k: c.get(k) for k in ('id', 'kind', 'name', 'created', 'date', 'profile', 'profileName', 'status', 'step', 'error', 'text', 'voiceLabel', 'style',
                                     'seconds', 'dur', 'stats', 'warn', 'checks', 'note', 'notes', 'spoken', 'deals', 'tries', 'flyer')} for c in s['clips']]
-    return {'ok': True, 'me': me['name'], 'profiles': s['profiles'], 'flyers': flyers, 'clips': clips,
+    return {'ok': True, 'me': me['name'], 'profiles': s['profiles'], 'say': s['say'], 'flyers': flyers, 'clips': clips,
             'voices': [{'id': v['id'], 'label': v['label']} for v in engine.voices()],
             'styles': {k: {'label': v['label'], 'hint': v['hint']} for k, v in engine.STYLES.items()},
             'energy': {k: v['label'] for k, v in engine.ENERGY.items()}, 'secondsOptions': SECONDS[:4],
@@ -619,8 +675,7 @@ def preview(me, b):
     style = b.get('style') if b.get('style') in engine.STYLES else 'radio'
     energy = b.get('energy') if b.get('energy') in engine.ENERGY else 'normal'
     text = ' '.join(str(b.get('text') or '').split())[:160] or engine.PREVIEW_TEXT
-    if re.search(r'\d', text):
-        text = hebrew.local_prepare(text)
+    text = apply_say(text, find_profile(read_state(me['name']), b.get('profile')), me) if not b.get('literal') else text
     key = hashlib.sha256(f'{vid}|{energy}|{text}'.encode()).hexdigest()[:16]
     folder = os.path.join(config.data_dir(), '_previews')
     os.makedirs(folder, exist_ok=True)
@@ -640,6 +695,27 @@ def handle_post(me, path, b):
         return clip_from_flyer(me, b) if b.get('kind') == 'flyer' else clip_from_text(me, b)
     if path == '/api/script':
         return make_script(me, b)
+    if path == '/api/clip/redo':
+        return clip_redo(me, b)
+    if path == '/api/spoken':        # what the narrator will be sent for this text (free)
+        s = read_state(me['name'])
+        rows = clean_say_rows(b.get('say')) + say_rows(me, find_profile(s, b.get('profile')))
+        return {'ok': True, 'spoken': hebrew.finalize(str(b.get('text') or '')[:TEXT_MAX], rows)}
+    if path == '/api/say/save':      # the room's global pronunciation list
+        rows = clean_say_rows(b.get('rows'))
+        change(me['name'], lambda s: s.__setitem__('say', rows))
+        return {'ok': True, 'say': rows}
+    if path == '/api/say/add':       # quick action: one word, to an advertiser (profile id) or to the global list
+        row = clean_say_rows([f"{b.get('word', '')}={b.get('spoken', '')}"])
+        if not row:
+            raise Refuse('צריך מילה ואיך להגיד אותה')
+
+        def fn(s):
+            p = find_profile(s, b.get('profile'))
+            lst = p.setdefault('say', []) if p else s.setdefault('say', [])
+            lst[:] = [r for r in lst if r.split('=', 1)[0] != row[0].split('=', 1)[0]] + row
+        change(me['name'], fn)
+        return {'ok': True}
     if path == '/api/preview':
         return preview(me, b)
     if path == '/api/flyer/save':
