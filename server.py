@@ -441,7 +441,7 @@ def clip_from_flyer(me, b):
                         {'target_seconds': seconds, 'opener': script['opener'], 'closer': script['closer'], 'deals_mode': count or 'auto',
                          'deals': [{'id': x['id'], 'name': x['name'], 'line': x['text']} for x in used], 'text_edited_by_hand': bool(edited),
                          'narrator_reads': tries, 'words_per_second': round(rate, 2), 'review_notes': notes, 'store': store, 'validity': fl.get('validity')},
-                        source=(fl.get('path'), fl.get('name') or 'עלון'), tempo=tempo)
+                        source=(os.path.join(user_dir(me['name']), 'flyers', os.path.basename(fl.get('path') or '-')), fl.get('name') or 'עלון'), tempo=tempo)
         done(me, clip, folder, st, text=text, spoken=spoken, deals=len(used), tries=tries, note=note, notes=notes)
     guard(me, clip, work)
     return {'ok': True, 'id': clip['id']}
