@@ -263,7 +263,7 @@ def master(src, out_base, style='radio', voice_id='', tempo=1.0):
 
 # ---------------------------------------------------------------- background music
 # the music's base level against the voice (LU, when the voice is silent); under the voice the ducking takes it down further
-MUSIC_LEVELS = {'soft': {'label': 'שקט', 'db': -10.0}, 'medium': {'label': 'בינוני', 'db': -6.0}, 'strong': {'label': 'חזק', 'db': -3.0}}
+MUSIC_LEVELS = {'soft': {'label': 'שקט', 'db': -6.0}, 'medium': {'label': 'בינוני', 'db': -3.0}, 'strong': {'label': 'חזק', 'db': 0.0}}   # 20.12 user: couldn't hear the music - raised
 MUSIC_INTROS = (0.0, 0.5, 1.0)       # seconds of music heard before the voice starts
 MUSIC_TAILS = (0.5, 1.0, 1.5, 2.0)   # seconds of music heard after the voice ends (fades out)
 
@@ -329,7 +329,7 @@ def mix_music(voice_wav, track, out_base, opts, style='radio', seed=None):
         voice = ([f'adelay={int(intro * 1000)}:all=1'] if intro else []) + [f'apad=whole_dur={total:.3f}']
         if opts.get('duck', True):
             graph = (f"[1:a]{','.join(music)}[m];[0:a]{','.join(voice)},asplit=2[v][sc];"
-                     "[m][sc]sidechaincompress=threshold=0.04:ratio=7:attack=60:release=600:makeup=1[md];[v][md]amix=inputs=2:normalize=0:duration=longest[mix]")
+                     "[m][sc]sidechaincompress=threshold=0.05:ratio=4:attack=60:release=600:makeup=1[md];[v][md]amix=inputs=2:normalize=0:duration=longest[mix]")
         else:
             graph = f"[1:a]{','.join(music)}[m];[0:a]{','.join(voice)}[v];[v][m]amix=inputs=2:normalize=0:duration=longest[mix]"
         raw = os.path.join(tmp, 'mix.wav')
