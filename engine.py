@@ -261,6 +261,110 @@ def master(src, out_base, style='radio', voice_id='', tempo=1.0):
     return (master_radio if style == 'radio' else master_classic)(src, out_base, voice_id, tempo)
 
 
+# ---------------------------------------------------------------- background music
+# the music's base level against the voice (LU, when the voice is silent); under the voice the ducking takes it down further
+MUSIC_LEVELS = {'soft': {'label': 'שקט', 'db': -10.0}, 'medium': {'label': 'בינוני', 'db': -6.0}, 'strong': {'label': 'חזק', 'db': -3.0}}
+MUSIC_INTROS = (0.0, 0.5, 1.0)       # seconds of music heard before the voice starts
+MUSIC_TAILS = (0.5, 1.0, 1.5, 2.0)   # seconds of music heard after the voice ends (fades out)
+
+
+def clean_music_opts(m):
+    """-> {track, level, intro, tail, start, duck} with every value inside its allowed set, or None when no track is chosen."""
+    if not isinstance(m, dict) or not str(m.get('track') or '').strip():
+        return None
+
+    def pick(v, allowed, default):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return default
+        return min(allowed, key=lambda a: abs(a - v))
+    return {'track': str(m['track'])[:20], 'level': m.get('level') if m.get('level') in MUSIC_LEVELS else 'soft',
+            'intro': pick(m.get('intro'), MUSIC_INTROS, 0.0), 'tail': pick(m.get('tail'), MUSIC_TAILS, 1.0),
+            'start': 'begin' if m.get('start') == 'begin' else 'random', 'duck': m.get('duck') is not False}
+
+
+def mix_music(voice_wav, track, out_base, opts, style='radio', seed=None):
+    """The voice-only master + a library track -> out_base.wav / .mp3, mastered to the style's loudness again.
+    The voice file keeps its own edge silence; the music starts and ends inside it (so the edges stay digital silence),
+    sits `intro` s before the voice and `tail` s after it (fading out), ducks under the voice, and the whole mix is brought back to
+    the delivery loudness / true peak with the same limiter. No narrator call: this costs nothing."""
+    import random
+    import tempfile
+    lead, trail = (PAD, PAD) if style == 'radio' else (0.08, 0.15)
+    ch = 2 if style == 'radio' else 1
+    target = STYLES[style]['lufs']
+    vdur = duration(voice_wav)
+    vm = measure(voice_wav)
+    if not vdur or vm['lufs'] is None:
+        raise EngineError('לא הצלחתי למדוד את הקריינות')
+    intro, tail = opts['intro'], opts['tail']
+    total = intro + vdur + tail
+    mdur = total - lead - trail
+    with tempfile.TemporaryDirectory(prefix='ns-mix-') as tmp:
+        full = os.path.join(tmp, 'track.wav')
+        code, err = _run(['-y', '-i', track, '-vn', '-ac', str(ch), '-ar', str(SR), '-c:a', 'pcm_s16le', full])
+        tdur = duration(full) if code == 0 and os.path.exists(full) else 0
+        if tdur < 3:
+            raise EngineError('קובץ המוזיקה לא נקרא')
+        start = 0.0
+        if opts['start'] == 'random' and tdur - mdur > 1:
+            start = round((random.Random(seed) if seed is not None else random).uniform(0, tdur - mdur - 0.5), 2)
+        seg = os.path.join(tmp, 'seg.wav')
+        if tdur - start >= mdur:
+            args = ['-y', '-ss', f'{start}', '-i', full, '-t', f'{mdur:.3f}']
+        else:                                                    # a short track repeats from its beginning
+            start = 0.0
+            args = ['-y', '-stream_loop', '-1', '-i', full, '-t', f'{mdur:.3f}']
+        code, err = _run(args + ['-c:a', 'pcm_s16le', seg])
+        sm = measure(seg)
+        if code or sm['lufs'] is None:
+            raise EngineError('לא הצלחתי להכין את קטע המוזיקה')
+        gain = max(-30.0, min(24.0, vm['lufs'] + MUSIC_LEVELS[opts['level']]['db'] - sm['lufs']))
+        fd = min(mdur / 2, tail + 0.6)
+        music = [f'volume={gain:.2f}dB', 'afade=t=in:st=0:d=0.3', f'afade=t=out:st={mdur - fd:.3f}:d={fd:.3f}']
+        if lead:
+            music.append(f'adelay={int(lead * 1000)}:all=1')
+        music.append(f'apad=whole_dur={total:.3f}')
+        voice = ([f'adelay={int(intro * 1000)}:all=1'] if intro else []) + [f'apad=whole_dur={total:.3f}']
+        if opts.get('duck', True):
+            graph = (f"[1:a]{','.join(music)}[m];[0:a]{','.join(voice)},asplit=2[v][sc];"
+                     "[m][sc]sidechaincompress=threshold=0.04:ratio=7:attack=60:release=600:makeup=1[md];[v][md]amix=inputs=2:normalize=0:duration=longest[mix]")
+        else:
+            graph = f"[1:a]{','.join(music)}[m];[0:a]{','.join(voice)}[v];[v][m]amix=inputs=2:normalize=0:duration=longest[mix]"
+        raw = os.path.join(tmp, 'mix.wav')
+        code, err = _run(['-y', '-i', voice_wav, '-i', seg, '-filter_complex', graph, '-map', '[mix]', '-t', f'{total:.3f}', '-ar', str(SR), '-ac', str(ch),
+                          '-c:a', 'pcm_f32le', raw])
+        if code or not os.path.exists(raw):
+            raise EngineError('המיקס נכשל: ' + (err.strip().splitlines() or ['שגיאה לא ידועה'])[-1][:160])
+        ceiling = 0.8
+        now = measure(raw)['lufs']
+        if now is None:
+            raise EngineError('העיבוד נכשל במדידת העוצמה')
+        g = target - now
+        for _ in range(10):
+            m = measure(raw, [f'volume={g:.2f}dB', f'alimiter=limit={ceiling}:attack=7:release=120:level=0'])
+            if m['lufs'] is None:
+                raise EngineError('העיבוד נכשל במדידת העוצמה')
+            ok_peak = m['peak'] is None or m['peak'] <= -1.0
+            if abs(m['lufs'] - target) <= 0.05 and ok_peak:
+                break
+            if not ok_peak and ceiling > 0.55:
+                ceiling = round(ceiling - 0.05, 2)
+            g += target - m['lufs']
+        chain = f'volume={g:.2f}dB,alimiter=limit={ceiling}:attack=7:release=120:level=0'
+        wav, mp3 = out_base + '.wav', out_base + '.mp3'
+        code, err = _run(['-y', '-i', raw, '-af', chain, '-ac', str(ch), '-ar', str(SR), '-c:a', 'pcm_s24le' if style == 'radio' else 'pcm_s16le', wav])
+        if code or not os.path.exists(wav):
+            raise EngineError('העיבוד נכשל: ' + (err.strip().splitlines() or ['שגיאה לא ידועה'])[-1][:160])
+        _run(['-y', '-i', wav, '-c:a', 'libmp3lame', '-b:a', '320k' if style == 'radio' else '192k', '-ar', str(SR), '-ac', str(ch), mp3])
+    st = measure(wav)
+    st.update(style=style, mix_gain=round(g, 1), music_start=start, music_gain_db=round(gain, 1), warn=[], checks=[])
+    if style == 'radio':
+        st['warn'], st['checks'] = delivery_checks(wav, st, target, None)
+    return st
+
+
 def to_wav(src, dst, clean=False):
     """any upload -> a mono 48 kHz working copy. clean: a light tidy-up for a raw microphone take."""
     f = ['aformat=channel_layouts=mono', f'aresample={SR}']

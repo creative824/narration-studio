@@ -34,6 +34,7 @@ No build step, no framework: Python standard library server + three static files
 | `engine.py` | ElevenLabs calls (TTS, voice changer), ffmpeg mastering, delivery checks |
 | `deals.py` | flyer → deals (Gemini vision), script writing, review, fitting lines to a length |
 | `hebrew.py` | Hebrew reading rules, deterministic: `finalize(text, rows)` = digits→words with gender agreement, `fix_agreement`, abbreviations, pronunciation rows; `say_price(77.9, 'kg')` → "שבעים ושבע תשעים לקילו". Rules: `docs/hebrew-reading-rules.md`; tests: `python -m unittest discover tests` |
+| `music.py` | the music library (`data/music/`, gitignored): upload / rename / delete / list; tracks are `m<10 hex>` ids |
 | `gemini.py` | tiny Gemini client |
 | `pdf_render.py` | renders PDF pages to PNG; run as its own `python -I` process because the PDF is untrusted |
 | `config.py` | `.env` loader; `python config.py add <name>` creates a personal link token |
@@ -46,8 +47,15 @@ No build step, no framework: Python standard library server + three static files
 `POST /api/script` (write + review copy, free) · `POST /api/clip` (`kind: flyer | text`) ·
 `POST /api/take/upload?name=&mode=pro|own&voice=&style=&energy=&profile=` (raw body) ·
 `POST /api/preview` (cached sample of a voice / style / opener) · `/api/profile/save` · `/api/profile/delete` ·
-`/api/clip/delete` · `/api/clip/redo {id,text}` (corrected text, same folder, ` v2` suffix) · `/api/spoken` · `/api/say/save` `/api/say/add` (pronunciation lists) · `GET /media/<clip id>/mp3|wav|zip` · `GET /media/preview/<key>-<style>`.
+`POST /api/music/upload?name=` (raw body) · `/api/music/rename` · `/api/music/delete` · `GET /media/music/<id>` · `/api/clip/music {id,music}` (new version with background music, no narrator spend) · `GET /media/<clip id>/dmp3|dwav` (voice-only files) · `/api/clip/delete` · `/api/clip/redo {id,text}` (corrected text, same folder, ` v2` suffix) · `/api/spoken` · `/api/say/save` `/api/say/add` (pronunciation lists) · `GET /media/<clip id>/mp3|wav|zip` · `GET /media/preview/<key>-<style>`.
 Every POST must carry the header `X-NS: 1`.
+
+## Background music
+Options per job / per advertiser (`music`): `{track, level soft|medium|strong, intro 0|0.5|1, tail 0.5..2, start random|begin, duck}`.
+`engine.mix_music` runs AFTER the voice mastering: the voice-only master is kept as `<name> - קול בלבד.wav/.mp3`, the mix (voice delayed by
+`intro`, music inside the voice file's edge silence, ducked with sidechaincompress, faded out over the tail) is brought back to the style's LUFS /
+true peak with the same limiter and checked by `delivery_checks` (edges stay 0.24 s digital silence). Mixing costs no narrator credits.
+Music files are never committed (`data/` is ignored); the library is shared by the whole room.
 
 ## Rules that matter
 - **The delivery profile is the default and is a contract** (`docs/delivery-profile.md`): 48 kHz, dual-mono stereo,

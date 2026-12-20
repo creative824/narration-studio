@@ -7,7 +7,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const LS = 'narration-studio-ui';
   const ui = Object.assign({ tab: 'flyer', ad: '', voice: '', style: 'radio', energy: 'normal', flyer: '', cats: [], opener: '', openerCustom: '', seconds: 20, count: 0,
-    closer: 'short', closerText: '', text: '', takeMode: 'pro' }, (() => { try { return JSON.parse(localStorage.getItem(LS) || '{}'); } catch { return {}; } })());
+    closer: 'short', closerText: '', text: '', takeMode: 'pro', music: { track: '', level: 'soft', intro: 0, tail: 1, start: 'random', duck: true } }, (() => { try { return JSON.parse(localStorage.getItem(LS) || '{}'); } catch { return {}; } })());
   const T = { draft: null, busy: '', err: {}, open: {}, rec: null, saveTimer: 0, dirtyFlyer: null, deskSig: '', shelfSig: '', tableOpen: false };
   let S = null;
   const A = new Audio(); let playing = '';
@@ -42,13 +42,15 @@
   const ad = () => (S.profiles || []).find((p) => p.id === ui.ad) || null;
   const flyer = () => (S.flyers || []).find((f) => f.id === ui.flyer) || (S.flyers || [])[0] || null;
   const voiceId = () => ((S.voices || []).some((v) => v.id === ui.voice) ? ui.voice : ((S.voices || [])[0] || {}).id || '');
-  const sound = () => ({ voice: voiceId(), style: ui.style, energy: ui.energy, profile: ui.ad });
+  const musicNow = () => ((S.music || []).some((t) => t.id === ui.music.track) ? ui.music : Object.assign({}, ui.music, { track: '' }));
+  const sound = () => ({ voice: voiceId(), style: ui.style, energy: ui.energy, profile: ui.ad, music: musicNow() });
   const openerText = () => (ui.opener === '__custom' ? ui.openerCustom : ui.opener);
 
   function applyAd(p) {
     if (!p) return;
     Object.assign(ui, { voice: p.voice || ui.voice, style: p.style || 'radio', energy: p.energy || 'normal', seconds: p.seconds || 20, count: p.count || 0,
-      closer: p.closer || 'short', closerText: p.closerText || '', opener: (p.openers || [])[0] || '', openerCustom: '' });
+      closer: p.closer || 'short', closerText: p.closerText || '', opener: (p.openers || [])[0] || '', openerCustom: '',
+      music: Object.assign({ track: '', level: 'soft', intro: 0, tail: 1, start: 'random', duck: true }, p.music || {}) });
     T.draft = null; save();
   }
 
@@ -57,7 +59,7 @@
     try { s = await api('/api/state'); } catch { return; }
     if (T.dirtyFlyer) s.flyers = s.flyers.map((f) => (f.id === T.dirtyFlyer.id ? T.dirtyFlyer : f));
     S = s;
-    const deskSig = JSON.stringify([s.flyers.map((f) => [f.id, f.status]), s.profiles, s.voices.length, s.ready]);
+    const deskSig = JSON.stringify([s.flyers.map((f) => [f.id, f.status]), s.profiles, s.voices.length, s.ready, s.music]);
     const shelfSig = JSON.stringify([s.clips, s.publicUrl]);
     renderTop();
     if (force || deskSig !== T.deskSig) { T.deskSig = deskSig; renderDesk(); }
@@ -164,6 +166,55 @@
     </div><div class="panel">${drop}</div>`;
   }
 
+  // ---------------------------------------------------------------- background music
+  const MD = { track: '', level: 'soft', intro: 0, tail: 1, start: 'random', duck: true };
+  function musicFields(m, lib) {
+    m = Object.assign({}, MD, m || {});
+    const O = S.musicOptions || { levels: {}, intros: [], tails: [] };
+    const opt = (list, cur) => list.map(([k, l]) => `<option value="${esc(k)}" ${String(cur) === String(k) ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    const tr = [['', 'בלי מוזיקה']].concat((S.music || []).map((t) => [t.id, t.name]));
+    return `<div data-mroot><div class="row"><div style="flex:3 1 220px"><span class="lab">מוזיקת רקע</span><select class="in" name="m_track">${opt(tr, m.track)}</select></div>
+      <div style="flex:0 0 auto"><button type="button" class="hear" data-a="hear-music" aria-label="לשמוע את המוזיקה">▶</button></div>
+      ${lib ? '<div style="flex:0 0 auto"><button type="button" class="hear" data-a="music-lib">+ מוזיקה / ניהול</button></div>' : ''}</div>
+      <div class="row"><div><span class="lab">עוצמה</span><select class="in" name="m_level">${opt(Object.entries(O.levels), m.level)}</select></div>
+        <div><span class="lab">מוזיקה לפני הקול</span><select class="in" name="m_intro">${opt(O.intros.map((n) => [n, n ? n + ' שניות' : 'בלי']), m.intro)}</select></div>
+        <div><span class="lab">מוזיקה אחרי הקול</span><select class="in" name="m_tail">${opt(O.tails.map((n) => [n, n + ' שניות']), m.tail)}</select></div>
+        <div><span class="lab">נקודת התחלה</span><select class="in" name="m_start">${opt([['random', 'אקראית'], ['begin', 'מההתחלה']], m.start)}</select></div></div>
+      <label class="hint" style="display:block;margin-top:8px"><input type="checkbox" name="m_duck" ${m.duck ? 'checked' : ''}> המוזיקה נחלשת מעצמה כשהקריין מדבר, וחוזרת בין המשפטים</label></div>`;
+  }
+  function readMusic(root) {
+    const g = (n) => root.querySelector(`[name="m_${n}"]`);
+    return { track: g('track').value, level: g('level').value, intro: Number(g('intro').value), tail: Number(g('tail').value), start: g('start').value, duck: g('duck').checked };
+  }
+  function musicPanel() {
+    return `<div class="panel" data-mpanel>${musicFields(musicNow(), true)}<p class="hint">המוזיקה נערבבת אחרי עיבוד הקול, והעוצמה הסופית נבדקת שוב (${esc(((S.styles || {})[ui.style] || {}).label || '')}). הקול הנקי נשמר בתיקייה לצד הקובץ עם המוזיקה.</p></div>`;
+  }
+  function musicLibDialog() {
+    const rows = (S.music || []).map((t) => `<div class="sayrow" data-mid="${t.id}" style="display:flex;gap:8px;align-items:center;margin:6px 0"><button type="button" class="hear" data-a="hear-track" data-id="${t.id}" aria-label="ניגון">▶</button>
+      <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(t.name)}">${esc(t.name)}</span><small>${secs(t.dur)} ש'</small>
+      <button type="button" class="link" data-a="music-rename" data-id="${t.id}">שם</button><button type="button" class="link" data-a="music-del" data-id="${t.id}">מחיקה</button></div>`).join('');
+    $('dlg').innerHTML = `<form method="dialog"><h2>מוזיקה</h2>${rows || '<p class="hint">עוד אין קטעי מוזיקה. מעלים קובץ MP3, WAV או M4A.</p>'}
+      <p class="err" data-dlg-err hidden></p><div class="acts"><label class="btn go" style="cursor:pointer">+ מוזיקה<input type="file" data-f="music-file" accept="audio/*,.mp3,.wav,.m4a" hidden></label><button class="btn line" value="cancel">סגירה</button></div>
+      <p class="hint">רק מוזיקה שיש לך רשות להשתמש בה בפרסומת. הקבצים נשמרים בשרת בלבד.</p></form>`;
+    if (!$('dlg').open) $('dlg').showModal();
+  }
+  function musicClipDialog(c) {
+    $('dlg').innerHTML = `<form method="dialog" data-musicform="${c.id}"><h2>הוספת מוזיקה</h2><p class="hint">נוצרת גרסה חדשה באותה תיקייה, מהקול הנקי של "${esc(c.name)}". הקריין לא מקריא שוב ולא נספרים תווים.</p>
+      ${musicFields(Object.assign({}, musicNow(), musicNow().track ? {} : { track: ((S.music || [])[0] || {}).id || '' }))}<p class="err" data-dlg-err hidden></p>
+      <div class="acts"><button class="btn go" value="save">להכין גרסה עם מוזיקה</button><button class="btn line" value="cancel" formnovalidate>ביטול</button></div></form>`;
+    $('dlg').showModal();
+  }
+  async function uploadMusic(file) {
+    if (!file) return;
+    const err = $('dlg').querySelector('[data-dlg-err]');
+    try { await api(`/api/music/upload?name=${encodeURIComponent(file.name)}`, file, true); toast('המוזיקה נוספה'); await refresh(true); musicLibDialog(); }
+    catch (e) { if (err) { err.hidden = false; err.textContent = e.message; } else toast(e.message); }
+  }
+  function playTrack(id) {
+    if (A.src.endsWith('/media/music/' + id) && !A.paused) return A.pause();
+    playing = ''; A.src = '/media/music/' + id; A.play().catch(() => toast('הקובץ לא נטען')); if (S) renderShelf();
+  }
+
   function textPanel() {
     return `<div class="panel"><h2>טקסט לקריינות</h2>
       <textarea class="in" rows="6" data-f="text" maxlength="${S.textMax}" placeholder="כותבים כאן את מה שהקריין יקריא">${esc(ui.text)}</textarea>
@@ -192,7 +243,7 @@
       <div class="ways" role="tablist">${tabs.map(([k, l, h]) => `<button role="tab" data-a="tab" data-v="${k}" aria-selected="${ui.tab === k}">${l}<small>${h}</small></button>`).join('')}</div>
       ${!S.ready.narrator ? '<div class="panel"><p class="err" style="margin:0">חסר מפתח ElevenLabs בשרת, אז אי אפשר להפיק קול.</p></div>' : ''}
       ${ui.tab === 'flyer' ? flyerPanel() : ui.tab === 'text' ? textPanel() : takePanel()}
-      ${soundPanel()}`;
+      ${soundPanel()}${musicPanel()}`;
     if (key && ['text', 'draftText', 'openerCustom', 'closerText'].includes(key)) { const el = $('desk').querySelector(`[data-f="${key}"]`); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* not a text field */ } } }
     const d2 = $('desk').querySelector('.deals'); if (d2) d2.scrollTop = scroll;
   }
@@ -208,7 +259,7 @@
     if (c.status === 'working') return `<div class="clip work"><div class="play"><span class="spin"></span></div><div class="nm">${esc(c.name)}</div><div class="meta">${esc(c.step || 'בהכנה')}</div></div>`;
     if (c.status === 'error') return `<div class="clip bad"><button class="play" data-a="clip-del" data-id="${c.id}" aria-label="להסיר מהרשימה">✕</button><div class="nm">${esc(c.name)}</div><div class="meta err" style="margin:0;white-space:normal">${esc(c.error || 'נכשל')}</div></div>`;
     const open = T.open[c.id], on = playing === c.id && !A.paused;
-    const meta = [c.voiceLabel, (S.styles[c.style] || {}).label, c.deals ? `${c.deals} מבצעים` : '', (c.created || '').slice(11, 16)].filter(Boolean).join(', ');
+    const meta = [c.voiceLabel, (S.styles[c.style] || {}).label, c.deals ? `${c.deals} מבצעים` : '', c.music ? 'מוזיקה: ' + c.music : '', (c.created || '').slice(11, 16)].filter(Boolean).join(', ');
     return `<div class="clip"><button class="play ${on ? 'on' : ''}" data-a="play" data-id="${c.id}" aria-label="${on ? 'להשהות' : 'לנגן'} את ${esc(c.name)}">${on ? ICON.pause : ICON.play}</button>
       <button class="nm" data-a="clip-open" data-id="${c.id}" aria-expanded="${!!open}" title="${esc(c.name)}">${esc(c.name)}</button>
       <span class="len" title="${c.seconds ? `יעד ${c.seconds} שניות` : 'אורך בשניות'}">${secs(c.dur)}</span><div class="meta">${esc(meta)}</div>
@@ -218,6 +269,7 @@
         ${c.spoken && c.spoken !== c.text ? `<p class="hint" dir="auto">נשלח לקריין: ${esc(c.spoken)}</p>` : ''}<div class="acts" style="margin:6px 0"><button class="btn line" data-a="clip-redo" data-id="${c.id}">להקריא מחדש עם התיקון</button></div>` : `<p dir="auto">${esc(c.text || '')}</p>`}
         ${(c.notes || []).length ? `<p class="hint">הערות הבדיקה של Gemini:</p>${notesHtml(c.notes)}` : ''}
         <div class="dl"><a href="/media/${c.id}/mp3?dl=1">MP3</a><a href="/media/${c.id}/wav?dl=1">WAV</a><a href="/media/${c.id}/zip">כל התיקייה (ZIP)</a>
+        ${c.dry ? `<a href="/media/${c.id}/dmp3?dl=1">קול בלבד MP3</a><a href="/media/${c.id}/dwav?dl=1">קול בלבד WAV</a>` : ''}<button data-a="clip-music" data-id="${c.id}">הוסף מוזיקה</button>
         ${c.text && c.kind !== 'take' ? `<button data-a="clip-reuse" data-id="${c.id}">להשתמש במלל שוב</button>` : ''}<button data-a="clip-del" data-id="${c.id}">להסיר מהרשימה</button></div>
         ${(c.checks || []).length ? `<ul class="checks">${c.checks.map((k) => `<li class="${k[0] === '✗' ? 'no' : ''}">${esc(k)}</li>`).join('')}</ul>` : ''}
         <p class="hint">${esc(S.reminder || '')}${c.profileName ? ` מפרסם: ${esc(c.profileName)}.` : ''}</p></div>` : ''}</div>`;
@@ -282,6 +334,7 @@
       <span class="lab">משפט סיום משלי, כשבוחרים "משפט משלי"</span><input class="in" name="closerText" value="${esc(p.closerText || '')}" maxlength="160">
       <span class="lab">סדר הקטגוריות המועדף, אחת בכל שורה</span><textarea class="in" name="categories" rows="2" placeholder="בשר ועוף&#10;דגים">${esc((p.categories || []).join('\n'))}</textarea>
       <span class="lab">הגייה: מילה שנאמרת לא נכון, ואיך להגיד אותה (אפשר עם ניקוד). ▶ משמיע</span>${sayEditor(p.say)}
+      <span class="lab">מוזיקת רקע כברירת מחדל למפרסם הזה</span>${musicFields(p.music)}
       <span class="lab">שם התיקייה לקבצים. ריק: שם המפרסם</span><input class="in" name="folder" value="${esc(p.folder || '')}" maxlength="40">
       <p class="err" data-dlg-err hidden></p>
       <div class="acts"><button class="btn go" value="save">לשמור מפרסם</button><button class="btn line" value="cancel" formnovalidate>ביטול</button>${p.id ? '<button class="link" value="delete" formnovalidate style="margin-inline-start:auto">למחוק את המפרסם</button>' : ''}</div></form>`;
@@ -291,6 +344,13 @@
     const f = e.target, act = (e.submitter || {}).value, id = f.dataset.adform;
     if (act === 'cancel') return;
     e.preventDefault();
+    if (f.dataset.musicform) {
+      const m = readMusic(f), err = f.querySelector('[data-dlg-err]');
+      if (!m.track) { err.hidden = false; err.textContent = 'צריך לבחור קטע מוזיקה'; return; }
+      try { await api('/api/clip/music', { id: f.dataset.musicform, music: m }); toast('גרסה עם מוזיקה בהכנה. היא תופיע ברשימה'); $('dlg').close(); T.open[f.dataset.musicform] = false; refresh(true); }
+      catch (e2) { err.hidden = false; err.textContent = e2.message; }
+      return;
+    }
     if (f.hasAttribute('data-sayform')) {
       try { await api('/api/say/save', { rows: sayRead(f) }); toast('ההגייה הכללית נשמרה'); $('dlg').close(); refresh(true); }
       catch (err) { const el = f.querySelector('[data-dlg-err]'); el.hidden = false; el.textContent = err.message; }
@@ -301,7 +361,7 @@
         if (!confirm('למחוק את המפרסם? הקטעים שכבר הופקו נשארים.')) return;
         await api('/api/profile/delete', { id }); if (ui.ad === id) ui.ad = '';
       } else {
-        const b = Object.fromEntries(new FormData(f).entries()); b.id = id; b.say = sayRead(f);
+        const b = Object.fromEntries(new FormData(f).entries()); b.id = id; b.say = sayRead(f); b.music = readMusic(f);
         const r = await api('/api/profile/save', b); ui.ad = r.profile.id; applyAd(r.profile); toast('המפרסם נשמר');
       }
       save(); $('dlg').close(); refresh(true);
@@ -358,7 +418,8 @@
   }
   async function uploadTake(blob, name) {
     await run('take', 'take', async () => {
-      const q = new URLSearchParams({ name, mode: ui.takeMode, voice: voiceId(), style: ui.style, energy: ui.energy, profile: ui.ad });
+      const mu = musicNow(), q = new URLSearchParams({ name, mode: ui.takeMode, voice: voiceId(), style: ui.style, energy: ui.energy, profile: ui.ad,
+        music: mu.track, mlevel: mu.level, mintro: mu.intro, mtail: mu.tail, mstart: mu.start, mduck: mu.duck ? '1' : '0' });
       await api('/api/take/upload?' + q, blob, true);
       toast('ההקלטה בעיבוד. היא תופיע ברשימה');
     });
@@ -423,13 +484,27 @@
       try { await api('/api/clip/redo', { id, text: ta.value }); toast('גרסה חדשה בהכנה. היא תופיע ברשימה'); T.open[id] = false; } catch (err) { toast(err.message); }
       return refresh(true);
     }
+    if (a === 'hear-music') { const sel = el.closest('[data-mroot]').querySelector('[name="m_track"]'); if (!sel.value) return toast('בוחרים קודם קטע מוזיקה'); return playTrack(sel.value); }
+    if (a === 'hear-track') return playTrack(id);
+    if (a === 'music-lib') return musicLibDialog();
+    if (a === 'music-rename') {
+      const t = (S.music || []).find((x) => x.id === id), n = t && prompt('שם חדש לקטע', t.name);
+      if (n && n.trim()) { try { await api('/api/music/rename', { id, name: n }); await refresh(true); musicLibDialog(); } catch (err) { toast(err.message); } }
+      return;
+    }
+    if (a === 'music-del') {
+      if (!confirm('למחוק את קטע המוזיקה מהספרייה? קבצים שכבר הופקו איתו לא ישתנו.')) return;
+      try { await api('/api/music/delete', { id }); if (A.src.endsWith('/media/music/' + id)) A.pause(); await refresh(true); musicLibDialog(); } catch (err) { toast(err.message); }
+      return;
+    }
+    if (a === 'clip-music') { const c = S.clips.find((x) => x.id === id); if (c) musicClipDialog(c); return; }
     if (a === 'ad-edit') return adForm(ad());
     if (a === 'ad-keep') {
       const p = ad(); if (!p) return;
       const f = flyer(), op = openerText();
       const openers = op ? [op].concat((p.openers || []).filter((o) => o !== op)) : p.openers;
       const order = f && f.categories && ui.cats.length ? ui.cats.concat(f.categories.filter((c) => !ui.cats.includes(c))) : p.categories;
-      try { await api('/api/profile/save', Object.assign({}, p, { voice: voiceId(), style: ui.style, energy: ui.energy, seconds: ui.seconds, count: ui.count, closer: ui.closer, closerText: ui.closerText, openers, categories: order })); toast(`ההגדרות נשמרו ל${p.name}`); refresh(true); }
+      try { await api('/api/profile/save', Object.assign({}, p, { voice: voiceId(), style: ui.style, energy: ui.energy, seconds: ui.seconds, count: ui.count, closer: ui.closer, closerText: ui.closerText, openers, categories: order, music: musicNow() })); toast(`ההגדרות נשמרו ל${p.name}`); refresh(true); }
       catch (err) { toast(err.message); }
       return;
     }
@@ -459,11 +534,14 @@
   document.addEventListener('change', (e) => {
     const el = e.target, k = el.dataset && el.dataset.f;
     if (k === 'flyer-file') return uploadFlyer(el.files[0]);
+    if (k === 'music-file') { const f = el.files[0]; el.value = ''; return uploadMusic(f); }
     if (k === 'take-file') { const f = el.files[0]; if (f) uploadTake(f, f.name); return; }
     if (k === 'flyer') { ui.flyer = el.value; ui.cats = []; T.draft = null; save(); return renderDesk(); }
     if (k === 'opener' || k === 'closer') { ui[k] = el.value; T.draft = null; save(); return renderDesk(); }
     if (k === 'openerCustom' || k === 'closerText') { T.draft = null; return; }
     if (k === 'count') { ui.count = Number(el.value); T.draft = null; save(); return renderDesk(); }
+    const mp = el.closest && el.closest('[data-mpanel]');
+    if (mp) { ui.music = readMusic(mp); save(); return; }
     const row = el.closest('.deal'), dk = el.dataset && el.dataset.d, f = S && flyer();
     if (row && dk && f) {
       const d = f.deals[Number(row.dataset.i)];

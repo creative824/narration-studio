@@ -33,6 +33,7 @@ import config
 import deals as dealsmod
 import engine
 import hebrew
+import music as musiclib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, 'static')
@@ -42,6 +43,7 @@ PAID = threading.Semaphore(2)             # narrator requests running at once, f
 TEXT_MAX = 1500
 FLYER_MAX = 25 * 1024 * 1024
 TAKE_MAX = 80 * 1024 * 1024
+MUSIC_MAX = musiclib.MAX_BYTES
 KEEP_CLIPS = 300
 REMINDER = 'לפני מסירה: להאזין ולאשר שההגייה, המלל והפרטים נכונים, ולהשלים את העריכה ב-Audacity.'
 SECONDS = (10, 15, 20, 30, 45, 60)
@@ -50,6 +52,7 @@ TAKE_EXT = ('.mp3', '.m4a', '.aac', '.wav', '.ogg', '.oga', '.opus', '.flac', '.
 STATIC_FILES = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
                 '/app.css': ('app.css', 'text/css; charset=utf-8'), '/favicon.svg': ('favicon.svg', 'image/svg+xml')}
 MIME = {'.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.zip': 'application/zip'}
+MIME.update(musiclib.MIME)
 
 
 class Refuse(ValueError):
@@ -168,7 +171,7 @@ def clean_profile(b, old=None):
             'openers': lines('openers', 12, 120), 'opener': s('opener', 120),
             'closer': b.get('closer') if b.get('closer') in ('none', 'short', 'full', 'custom') else 'short', 'closerText': s('closerText', 160),
             'seconds': int(b.get('seconds')) if str(b.get('seconds')).isdigit() and int(b.get('seconds')) in SECONDS else 20, 'count': count,
-            'categories': lines('categories', 20, 30), 'say': say, 'folder': s('folder', 40), 'created': (old or {}).get('created') or now()}
+            'categories': lines('categories', 20, 30), 'say': say, 'folder': s('folder', 40), 'music': engine.clean_music_opts(b.get('music')), 'created': (old or {}).get('created') or now()}
 
 
 def safe_name(t, limit=70):
@@ -215,11 +218,36 @@ def new_clip(me, kind, title, profile, **fields):
     return clip
 
 
-def finish(me, clip, folder, raw, text, spoken, settings, source=None, tempo=1.0, base=None):
+def clean_music(m):
+    """the music choice from the page -> engine options (or None). A track that is not in the library is refused."""
+    o = engine.clean_music_opts(m)
+    if o and not musiclib.get(o['track']):
+        raise Refuse('קטע המוזיקה שנבחר לא נמצא בספרייה')
+    return o
+
+
+def music_label(o):
+    t = musiclib.get((o or {}).get('track'))
+    return f"{t['name']}, {engine.MUSIC_LEVELS[o['level']]['label']}" if t else ''
+
+
+def music_note(o, st):
+    return {'track': (musiclib.get(o['track']) or {}).get('name'), 'level': engine.MUSIC_LEVELS[o['level']]['label'], 'intro_s': o['intro'], 'tail_s': o['tail'],
+            'ducking': o['duck'], 'start': 'מההתחלה' if o['start'] == 'begin' else f"אקראי ({st.get('music_start')} שניות)", 'music_gain_db': st.get('music_gain_db')}
+
+
+def finish(me, clip, folder, raw, text, spoken, settings, source=None, tempo=1.0, base=None, music=None):
     """master the narrator's raw audio into the job folder and write everything that belongs with it."""
     name = base or os.path.basename(folder)
     sfx = (' ' + name[len(os.path.basename(folder)):].strip()) if base and base != os.path.basename(folder) else ''     # " v2" for a re-read
-    st = engine.master(raw, os.path.join(folder, name), clip['style'], clip.get('voice') or '', tempo)
+    if music:                       # the voice-only master stays next to the mixed one; the mix is made from it (after the voice mastering)
+        dry = name + ' - קול בלבד'
+        dst = engine.master(raw, os.path.join(folder, dry), clip['style'], clip.get('voice') or '', tempo)
+        st = engine.mix_music(os.path.join(folder, dry + '.wav'), musiclib.path_of(music['track']), os.path.join(folder, name), music, clip['style'])
+        st.update(dry_name=dry, music_label=music_label(music), dry_lufs=dst['lufs'], dry_peak=dst['peak'])
+        settings = dict(settings, music=music_note(music, st), voice_only_file=dry, voice_only_lufs=dst['lufs'], voice_only_true_peak_db=dst['peak'])
+    else:
+        st = engine.master(raw, os.path.join(folder, name), clip['style'], clip.get('voice') or '', tempo)
     with open(os.path.join(folder, f'מלל{sfx}.txt'), 'w', encoding='utf-8') as f:
         f.write(text.strip() + '\n')
         if spoken and spoken.strip() != text.strip():
@@ -239,7 +267,7 @@ def done(me, clip, folder, st, base=None, **fields):
     name = base or os.path.basename(folder)
     update_item(me['name'], 'clips', clip['id'], status='ready', step='', folder=folder, file=name, dur=st['dur'],
                 stats={k: st.get(k) for k in ('lufs', 'peak', 'lra', 'bass')}, warn=st.get('warn') or [], checks=st.get('checks') or [],
-                made=now(), **fields)
+                made=now(), dryFile=st.get('dry_name') or '', music=st.get('music_label') or '', **fields)
 
 
 def guard(me, clip, work):
@@ -294,6 +322,7 @@ def clip_from_text(me, b):
     profile = find_profile(s, b.get('profile'))
     voice = pick_voice(b, profile)
     allow(me, len(text))
+    music = clean_music(b.get('music'))
     title = b.get('name') or ' '.join(text.split()[:5])
     clip = new_clip(me, 'text', title, profile, text=text, voice=voice, voiceLabel=engine.voice_label(voice),
                     style=b.get('style') if b.get('style') in engine.STYLES else 'radio', energy=b.get('energy') if b.get('energy') in engine.ENERGY else 'normal')
@@ -309,8 +338,8 @@ def clip_from_text(me, b):
             step(me, clip, 'הקריין מקריא')
             say_paid(me, spoken, voice, raw, clip['energy'])
             step(me, clip, 'מאסטרינג')
-            st = finish(me, clip, folder, raw, text, spoken, {'review_notes': rv['notes']})
-        done(me, clip, folder, st, spoken=spoken)
+            st = finish(me, clip, folder, raw, text, spoken, {'review_notes': rv['notes']}, music=music)
+        done(me, clip, folder, st, spoken=spoken, musicOpts=music)
     guard(me, clip, work)
     return {'ok': True, 'id': clip['id']}
 
@@ -388,6 +417,7 @@ def clip_from_flyer(me, b):
     if len(edited) > TEXT_MAX:
         raise Refuse(f'הטקסט ארוך מדי ({len(edited)} תווים). המקסימום הוא {TEXT_MAX}')
     allow(me, len(edited or auto_text))
+    music = clean_music(b.get('music'))
     store = (profile or {}).get('store') or fl.get('store') or 'עלון'
     label = ' '.join(str(b.get('label') or '').split())[:30]
     clip = new_clip(me, 'flyer', f'{store} - {label + " " if label else ""}{seconds}s', profile, voice=voice, voiceLabel=engine.voice_label(voice),
@@ -440,8 +470,8 @@ def clip_from_flyer(me, b):
                         {'target_seconds': seconds, 'opener': script['opener'], 'closer': script['closer'], 'deals_mode': count or 'auto',
                          'deals': [{'id': x['id'], 'name': x['name'], 'line': x['text']} for x in used], 'text_edited_by_hand': bool(edited),
                          'narrator_reads': tries, 'words_per_second': round(rate, 2), 'review_notes': notes, 'store': store, 'validity': fl.get('validity')},
-                        source=(os.path.join(user_dir(me['name']), 'flyers', os.path.basename(fl.get('path') or '-')), fl.get('name') or 'עלון'), tempo=tempo)
-        done(me, clip, folder, st, text=text, spoken=spoken, deals=len(used), tries=tries, note=note, notes=notes)
+                        source=(os.path.join(user_dir(me['name']), 'flyers', os.path.basename(fl.get('path') or '-')), fl.get('name') or 'עלון'), tempo=tempo, music=music)
+        done(me, clip, folder, st, text=text, spoken=spoken, deals=len(used), tries=tries, note=note, notes=notes, musicOpts=music)
     guard(me, clip, work)
     return {'ok': True, 'id': clip['id']}
 
@@ -466,6 +496,7 @@ def clip_redo(me, b):
     profile = find_profile(s, old.get('profile'))
     voice = old.get('voice') or pick_voice({}, profile)
     allow(me, len(text))
+    music = old.get('musicOpts') if old.get('musicOpts') and musiclib.get((old.get('musicOpts') or {}).get('track')) else None
     clip = new_clip(me, old['kind'], base, profile, voice=voice, voiceLabel=old.get('voiceLabel'), style=old.get('style') or 'radio', energy=old.get('energy') or 'normal',
                     seconds=old.get('seconds'), flyer=old.get('flyer'), text=text)
 
@@ -486,10 +517,76 @@ def clip_redo(me, b):
                     tempo = min(1.10, body / room)
             step(me, clip, 'מאסטרינג')
             st = finish(me, clip, folder, raw, text, spoken, {'target_seconds': old.get('seconds'), 'text_edited_by_hand': True, 'version_of': old['file']},
-                        tempo=tempo, base=base)
-        done(me, clip, folder, st, base=base, spoken=spoken)
+                        tempo=tempo, base=base, music=music)
+        done(me, clip, folder, st, base=base, spoken=spoken, musicOpts=music)
     guard(me, clip, work)
     return {'ok': True, 'id': clip['id']}
+
+
+def clip_music(me, b):
+    """POST /api/clip/music {id, music}: a new version of a finished clip with background music. It is mixed from the clip's
+    voice-only file, so the narrator is not called again and nothing is spent. Same folder, version suffix; earlier files stay."""
+    s = read_state(me['name'])
+    old = next((c for c in s['clips'] if c['id'] == b.get('id') and c.get('status') == 'ready'), None)
+    music = clean_music(b.get('music'))
+    if not music:
+        raise Refuse('צריך לבחור קטע מוזיקה')
+    if not old or not old.get('folder') or not os.path.isdir(old['folder']):
+        raise Refuse('הקטע המקורי לא נמצא')
+    folder = old['folder']
+    dry = old.get('dryFile') or old['file']
+    if not os.path.isfile(os.path.join(folder, dry + '.wav')):
+        raise Refuse('קובץ הקול הנקי של הקטע לא נמצא בתיקייה')
+    root = re.sub(r' v\d+$', '', old['file'])
+    n = 2
+    while os.path.exists(os.path.join(folder, f'{root} v{n}.mp3')):
+        n += 1
+    base = f'{root} v{n}'
+    profile = find_profile(s, old.get('profile'))
+    clip = new_clip(me, old['kind'], base, profile, voice=old.get('voice'), voiceLabel=old.get('voiceLabel'), style=old.get('style') or 'radio', energy=old.get('energy') or 'normal',
+                    seconds=old.get('seconds'), flyer=old.get('flyer'), text=old.get('text') or '', spoken=old.get('spoken'))
+
+    def work():
+        step(me, clip, 'מערבב מוזיקה')
+        st = engine.mix_music(os.path.join(folder, dry + '.wav'), musiclib.path_of(music['track']), os.path.join(folder, base), music, clip['style'])
+        st.update(dry_name=dry, music_label=music_label(music))
+        osfx = old['file'][len(os.path.basename(folder)):].strip()
+        nsfx = base[len(os.path.basename(folder)):].strip()
+        try:
+            with open(os.path.join(folder, 'הגדרות' + (' ' + osfx if osfx else '') + '.json'), encoding='utf-8') as f:
+                settings = json.load(f)
+        except (OSError, ValueError):
+            settings = {}
+        settings.update(music=music_note(music, st), voice_only_file=dry, version_of=old['file'], duration=st['dur'], loudness_lufs=st['lufs'], true_peak_db=st['peak'],
+                        lra=st['lra'], delivery_checks=st.get('checks') or [], created=clip['created'])
+        with open(os.path.join(folder, 'הגדרות' + (' ' + nsfx if nsfx else '') + '.json'), 'w', encoding='utf-8') as f:
+            json.dump(settings, f, ensure_ascii=False, indent=1)
+        otxt = os.path.join(folder, 'מלל' + (' ' + osfx if osfx else '') + '.txt')
+        if os.path.isfile(otxt):
+            shutil.copyfile(otxt, os.path.join(folder, 'מלל' + (' ' + nsfx if nsfx else '') + '.txt'))
+        done(me, clip, folder, st, base=base, musicOpts=music)
+    guard(me, clip, work)
+    return {'ok': True, 'id': clip['id']}
+
+
+def music_upload(me, q, stream, length):
+    """POST /api/music/upload?name=   body = the track (mp3 / wav / m4a)"""
+    name = (q.get('name') or ['מוזיקה'])[0]
+    base, ext = os.path.splitext(os.path.basename(name))
+    if ext.lower() not in musiclib.EXT:
+        raise Refuse('אפשר להעלות MP3, WAV או M4A')
+    if not 0 < length <= MUSIC_MAX:
+        raise Refuse('הקובץ ריק או גדול מדי (עד 60MB)')
+    tmp = os.path.join(user_dir(me['name']), new_id('mu') + ext.lower())
+    save_body(stream, length, tmp)
+    try:
+        t = musiclib.add(tmp, base)
+    except ValueError as e:
+        raise Refuse(str(e)) from None
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return {'ok': True, 'track': {'id': t['id'], 'name': t['name'], 'dur': t['dur']}}
 
 
 def clean_say_rows(rows):
@@ -515,6 +612,7 @@ def clip_from_take(me, q, stream, length):
     g = lambda k: (q.get(k) or [''])[0]   # noqa: E731
     profile = find_profile(s, g('profile'))
     mode = 'own' if g('mode') == 'own' else 'pro'
+    music = clean_music({'track': g('music'), 'level': g('mlevel'), 'intro': g('mintro'), 'tail': g('mtail'), 'start': g('mstart'), 'duck': g('mduck') != '0'})
     voice = pick_voice({'voice': g('voice')}, profile) if mode == 'pro' else ''
     updir = os.path.join(user_dir(me['name']), 'takes')
     os.makedirs(updir, exist_ok=True)
@@ -550,8 +648,8 @@ def clip_from_take(me, q, stream, length):
                     engine.change_voice(wav, raw, voice, clip['energy'])
                     spend(me['name'], need)
                 step(me, clip, 'מאסטרינג')
-                st = finish(me, clip, folder, raw, clip['text'], '', {'mode': mode, 'take_seconds': dur}, source=(src, 'הקלטה'))
-            done(me, clip, folder, st)
+                st = finish(me, clip, folder, raw, clip['text'], '', {'mode': mode, 'take_seconds': dur}, source=(src, 'הקלטה'), music=music)
+            done(me, clip, folder, st, musicOpts=music)
         finally:
             for p in (src, wav):
                 if os.path.exists(p):
@@ -650,11 +748,12 @@ def public_state(me):
     flyers = [{k: f.get(k) for k in ('id', 'name', 'created', 'status', 'error', 'profile', 'store', 'tagline', 'branches', 'validity', 'disclaimer', 'categories', 'deals')}
               | {'openers': dealsmod.default_openers(f) if f.get('status') == 'ready' else []} for f in s['flyers']]
     clips = [{k: c.get(k) for k in ('id', 'kind', 'name', 'created', 'date', 'profile', 'profileName', 'status', 'step', 'error', 'text', 'voiceLabel', 'style',
-                                    'seconds', 'dur', 'stats', 'warn', 'checks', 'note', 'notes', 'spoken', 'deals', 'tries', 'flyer')} for c in s['clips']]
+                                    'seconds', 'dur', 'stats', 'warn', 'checks', 'note', 'notes', 'spoken', 'deals', 'tries', 'flyer', 'music')} | {'dry': bool(c.get('dryFile'))} for c in s['clips']]
     return {'ok': True, 'me': me['name'], 'profiles': s['profiles'], 'say': s['say'], 'flyers': flyers, 'clips': clips,
             'voices': [{'id': v['id'], 'label': v['label']} for v in engine.voices()],
             'styles': {k: {'label': v['label'], 'hint': v['hint']} for k, v in engine.STYLES.items()},
-            'energy': {k: v['label'] for k, v in engine.ENERGY.items()}, 'secondsOptions': SECONDS[:4],
+            'energy': {k: v['label'] for k, v in engine.ENERGY.items()}, 'secondsOptions': SECONDS[:4], 'music': musiclib.public(),
+            'musicOptions': {'levels': {k: v['label'] for k, v in engine.MUSIC_LEVELS.items()}, 'intros': list(engine.MUSIC_INTROS), 'tails': list(engine.MUSIC_TAILS)},
             'reminder': REMINDER, 'publicUrl': public_url(), 'usage': {'today': usage_today(me['name']), 'cap': me['daily_credits']}, 'credits': engine.credits(), 'textMax': TEXT_MAX,
             'ready': {'narrator': bool(config.eleven_key()), 'writer': bool(config.gemini_key())}}
 
@@ -715,6 +814,16 @@ def handle_post(me, path, b):
             lst = p.setdefault('say', []) if p else s.setdefault('say', [])
             lst[:] = [r for r in lst if r.split('=', 1)[0] != row[0].split('=', 1)[0]] + row
         change(me['name'], fn)
+        return {'ok': True}
+    if path == '/api/clip/music':
+        return clip_music(me, b)
+    if path == '/api/music/rename':
+        try:
+            return {'ok': True, 'track': musiclib.rename(str(b.get('id')), b.get('name'))}
+        except ValueError as e:
+            raise Refuse(str(e)) from None
+    if path == '/api/music/delete':
+        musiclib.delete(str(b.get('id')))
         return {'ok': True}
     if path == '/api/preview':
         return preview(me, b)
@@ -871,7 +980,12 @@ class Handler(BaseHTTPRequestHandler):
                 p = os.path.join(config.data_dir(), '_previews', m[1] + '.mp3')
                 if os.path.isfile(p):
                     return self.send_file(p, 'audio/mpeg')
-            m = re.fullmatch(r'/media/(c[0-9a-f]{10})/(mp3|wav|zip)', u.path)
+            m = re.fullmatch(r'/media/music/(m[0-9a-f]{10})', u.path)
+            if m:
+                p = musiclib.path_of(m[1])
+                if p and os.path.isfile(p):
+                    return self.send_file(p, MIME[os.path.splitext(p)[1]])
+            m = re.fullmatch(r'/media/(c[0-9a-f]{10})/(mp3|wav|zip|dmp3|dwav)', u.path)
             if m:
                 clip = next((c for c in read_state(me['name'])['clips'] if c['id'] == m[1] and c.get('status') == 'ready'), None)
                 folder = (clip or {}).get('folder') or ''
@@ -888,9 +1002,10 @@ class Handler(BaseHTTPRequestHandler):
                         if self.command != 'HEAD':
                             self.wfile.write(body)
                         return
-                    p = os.path.join(folder, clip['file'] + '.' + m[2])
-                    if os.path.isfile(p):
-                        return self.send_file(p, MIME['.' + m[2]], clip['file'] + '.' + m[2] if dl else None)
+                    stem, kind = (clip.get('dryFile') or '', m[2][1:]) if m[2][0] == 'd' else (clip['file'], m[2])
+                    p = os.path.join(folder, stem + '.' + kind) if stem else ''
+                    if p and os.path.isfile(p):
+                        return self.send_file(p, MIME['.' + kind], stem + '.' + kind if dl else None)
             self.send_json({'error': 'לא נמצא'}, 404)
         except (BrokenPipeError, ConnectionError):
             pass
@@ -927,12 +1042,12 @@ class Handler(BaseHTTPRequestHandler):
             if not me:
                 self.close_connection = True
                 return self.send_json({'error': 'צריך להיכנס דרך הקישור האישי', 'login': True}, 401)
-            if u.path in ('/api/flyer/upload', '/api/take/upload'):
-                limit = FLYER_MAX if 'flyer' in u.path else TAKE_MAX
+            if u.path in ('/api/flyer/upload', '/api/take/upload', '/api/music/upload'):
+                limit = FLYER_MAX if 'flyer' in u.path else MUSIC_MAX if 'music' in u.path else TAKE_MAX
                 if n > limit:
                     self.close_connection = True
                     raise Refuse('הקובץ גדול מדי')
-                fn = flyer_upload if 'flyer' in u.path else clip_from_take
+                fn = flyer_upload if 'flyer' in u.path else music_upload if 'music' in u.path else clip_from_take
                 return self.send_json(fn(me, parse_qs(u.query), self.rfile, n))
             if n > 400 * 1024:
                 self.close_connection = True
