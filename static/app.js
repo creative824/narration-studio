@@ -7,7 +7,7 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const LS = 'narration-studio-ui';
   const ui = Object.assign({ tab: 'flyer', ad: '', voice: '', style: 'radio', energy: 'normal', flyer: '', cats: [], opener: '', openerCustom: '', seconds: 20, count: 0,
-    closer: 'short', closerText: '', text: '', takeMode: 'pro', music: { track: '', level: 'soft', intro: 0, tail: 1, start: 'random', duck: true } }, (() => { try { return JSON.parse(localStorage.getItem(LS) || '{}'); } catch { return {}; } })());
+    closer: 'short', closerText: '', text: '', takeMode: 'pro', music: { track: '', level: 'medium', intro: 0, tail: 1, start: 'random', duck: true } }, (() => { try { return JSON.parse(localStorage.getItem(LS) || '{}'); } catch { return {}; } })());
   const T = { draft: null, busy: '', err: {}, open: {}, rec: null, saveTimer: 0, dirtyFlyer: null, deskSig: '', shelfSig: '', tableOpen: false };
   let S = null;
   const A = new Audio(); let playing = '';
@@ -50,7 +50,7 @@
     if (!p) return;
     Object.assign(ui, { voice: p.voice || ui.voice, style: p.style || 'radio', energy: p.energy || 'normal', seconds: p.seconds || 20, count: p.count || 0,
       closer: p.closer || 'short', closerText: p.closerText || '', opener: (p.openers || [])[0] || '', openerCustom: '',
-      music: Object.assign({ track: '', level: 'soft', intro: 0, tail: 1, start: 'random', duck: true }, p.music || {}) });
+      music: Object.assign({ track: '', level: 'medium', intro: 0, tail: 1, start: 'random', duck: true }, p.music || {}) });
     T.draft = null; save();
   }
 
@@ -167,7 +167,7 @@
   }
 
   // ---------------------------------------------------------------- background music
-  const MD = { track: '', level: 'soft', intro: 0, tail: 1, start: 'random', duck: true };
+  const MD = { track: '', level: 'medium', intro: 0, tail: 1, start: 'random', duck: true };
   function musicFields(m, lib) {
     m = Object.assign({}, MD, m || {});
     const O = S.musicOptions || { levels: {}, intros: [], tails: [] };

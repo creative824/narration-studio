@@ -279,7 +279,7 @@ def clean_music_opts(m):
         except (TypeError, ValueError):
             return default
         return min(allowed, key=lambda a: abs(a - v))
-    return {'track': str(m['track'])[:20], 'level': m.get('level') if m.get('level') in MUSIC_LEVELS else 'soft',
+    return {'track': str(m['track'])[:20], 'level': m.get('level') if m.get('level') in MUSIC_LEVELS else 'medium',
             'intro': pick(m.get('intro'), MUSIC_INTROS, 0.0), 'tail': pick(m.get('tail'), MUSIC_TAILS, 1.0),
             'start': 'begin' if m.get('start') == 'begin' else 'random', 'duck': m.get('duck') is not False}
 
