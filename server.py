@@ -623,7 +623,11 @@ def say_add(me, pairs, pid):
     def fn(s):
         p = find_profile(s, pid)
         lst = p.setdefault('say', []) if p else s.setdefault('say', [])
-        lst[:] = [r for r in lst if r.split('=', 1)[0] not in keys] + rows
+        # a new row for a word also replaces older rows for the same word with a prefix (ביטבתה when יטבתה is saved),
+        # which would otherwise win as the longer match and keep the old reading
+        def stale(w):
+            return w in keys or any(len(w) > len(k) and w.endswith(k) and re.fullmatch(r'[וכלבמשה]{1,3}', w[:-len(k)]) for k in keys)
+        lst[:] = [r for r in lst if not stale(r.split('=', 1)[0])] + rows
         s['sayNo'] = [w for w in s.get('sayNo') or [] if w not in keys]
     change(me['name'], fn)
     return rows
