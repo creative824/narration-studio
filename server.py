@@ -643,7 +643,10 @@ def say_check(me, b):
     except Exception as e:  # noqa: BLE001 - the check is a help, never a gate
         log(f'say check failed: {type(e).__name__}: {str(e)[:120]}')
         raise Refuse('בדיקת ההגייה לא זמינה כרגע. אפשר להפיק בלעדיה') from None
-    return {'ok': True, 'proposals': [p for p in props if p['word'] not in known], 'cached': cached}
+    def covered(w):  # a word that has a row, or is such a word with a prefix (ביטבתה when יטבתה has a row)
+        w = str(w or '').strip()
+        return w in known or any(len(w) > len(k) and w.endswith(k) and re.fullmatch(r'[וכלבמשה]{1,3}', w[:-len(k)]) for k in known)
+    return {'ok': True, 'proposals': [p for p in props if not covered(p['word'])], 'cached': cached}
 
 
 def _say_listen_cache(key, value=None):
