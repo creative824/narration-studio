@@ -19,15 +19,15 @@ _REST = {}            # model -> time until which it is skipped (out of quota, o
 
 
 def text(parts, temperature=0.4, as_json=False, timeout=75):
-    """parts: [{'text': ...}, {'image': path}] -> the model's answer (a str, or the parsed JSON when as_json).
+    """parts: [{'text': ...}, {'image': path}, {'audio': path, 'mime': 'audio/mp3'}] -> the model's answer (a str, or the parsed JSON when as_json).
     Models are tried in order. One that is out of quota rests for 30 minutes and one that timed out for 10, so the
     next request does not wait on it again."""
     if not config.gemini_key():
         raise RuntimeError('אין מפתח Gemini במערכת')
     body_parts = []
     for p in parts:
-        if 'image' in p:
-            with open(p['image'], 'rb') as f:
+        if 'image' in p or 'audio' in p:
+            with open(p.get('image') or p['audio'], 'rb') as f:
                 body_parts.append({'inline_data': {'mime_type': p.get('mime') or 'image/png', 'data': base64.b64encode(f.read()).decode()}})
         else:
             body_parts.append({'text': p['text']})

@@ -26,7 +26,7 @@ class MixTest(unittest.TestCase):
 
     def test_options_are_clamped(self):
         o = engine.clean_music_opts({'track': 'x', 'level': 'loud', 'intro': 9, 'tail': 0, 'start': '?'})
-        self.assertEqual((o['level'], o['intro'], o['tail'], o['start'], o['duck']), ('soft', 1.0, 0.5, 'random', True))
+        self.assertEqual((o['level'], o['intro'], o['tail'], o['start'], o['duck']), ('medium', 1.0, 0.5, 'random', True))
         self.assertIsNone(engine.clean_music_opts({'track': ''}))
 
 

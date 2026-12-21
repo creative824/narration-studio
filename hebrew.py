@@ -280,7 +280,7 @@ def local_prepare(text):
         return _date_text(d, mo, y)
     t = re.sub(r'(?<![\d/.])(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?(?![\d/])', date, t)
     t = re.sub(r'(?<![\d.])(\d{1,2})\.(\d{1,2})\.(\d{2,4})(?![\d])', date, t)
-    t = re.sub(r'(?:(?<=עד )|(?<=מתאריך )|(?<=בתאריך )|(?<=ב)|(?<=ה)|(?<=מ)|(?<=ל))(\d{1,2})\.(\d{1,2})(?![\d.])',
+    t = re.sub(r'(?:(?<=עד )|(?<=מתאריך )|(?<=בתאריך )|(?<=ב)|(?<=ה)|(?<=מ)|(?<=ל))(\d{1,2})\.(\d{1,2})(?!\d|\.\d)',
                lambda m: _date_text(int(m.group(1)), int(m.group(2)), None) if 1 <= int(m.group(2)) <= 12 and 1 <= int(m.group(1)) <= 31 else m.group(0), t)
     t = re.sub(rf'(ה?)(?<![\d.])(\d{{1,2}})(?=\s+[בלמ]?{_MONTH_RE})', lambda m: m.group(1) + _day(int(m.group(2)), bool(m.group(1))), t)
 
@@ -310,8 +310,9 @@ def local_prepare(text):
         return f'{num_he(a, _noun_fem(unit))} וחצי {unit}'
     t = re.sub(rf'(?<![\d.])(\d+)\.5(?!\d)\s+({MEAS}|{_NOUN_RE})(?![א-ת])', half, t)
     t = re.sub(rf'(?<![\d.])(\d+\.\d+)(?=\s+{MEAS}(?![א-ת]))', lambda m: _dec(m.group(1), True), t)
-    t = re.sub(r'(?<![\d.,])(\d{1,5}\.\d{1,2})(?![\d.])', lambda m: price_he(float(m.group(1))) or m.group(0), t)   # a bare decimal in an ad is a price
-    t = re.sub(r'(?<![\d.])(\d+\.\d+)(?![\d.])', lambda m: _dec(m.group(1), True), t)
+    # (?!\d|\.\d): a full stop that ends the sentence right after the number is not part of it ("ב-4.90.")
+    t = re.sub(r'(?<![\d.,])(\d{1,5}\.\d{1,2})(?!\d|\.\d)', lambda m: price_he(float(m.group(1))) or m.group(0), t)   # a bare decimal in an ad is a price
+    t = re.sub(r'(?<![\d.])(\d+\.\d+)(?!\d|\.\d)', lambda m: _dec(m.group(1), True), t)
     t = re.sub(r'(?<![\d.,])(\d[\d,]*)(?=\s+ל(?:קילו|יחידה|ליטר|מארז|מאה|-?100))', lambda m: _price_words(m.group(1)), t)
     t = re.sub(r'(?<![\d.,])(\d[\d,]*\d|\d)(?:(\s+)([א-ת][א-ת\'"״׳]*))?',
                lambda m: _int_phrase(m.group(1), m.group(3) or ''), t)
@@ -390,6 +391,18 @@ def say_price(price, unit=''):
     p = price_he(price)
     u = UNIT_SAY.get(unit or '', '')
     return (p + ' ' + u).strip() if p else ''
+
+
+def split_segments(text, limit=40):
+    """one long text -> its segments ("מקבצים"): one or more blank lines between paragraphs start a new segment.
+    Lines inside a paragraph stay together; empty paragraphs are dropped."""
+    t = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
+    parts = []
+    for p in re.split(r'\n(?:[ \t\u00a0\u200e\u200f]*\n)+', t):
+        p = '\n'.join(x for x in (re.sub(r'[ \t\u00a0]+', ' ', ln).strip() for ln in p.split('\n')) if x)
+        if p:
+            parts.append(p)
+    return parts[:limit]
 
 
 def words(text):

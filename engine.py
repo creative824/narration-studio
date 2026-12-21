@@ -365,6 +365,33 @@ def mix_music(voice_wav, track, out_base, opts, style='radio', seed=None):
     return st
 
 
+def join_clips(wavs, out_base, gap=0.6, style='radio'):
+    """finished masters, in order -> one file (out_base.wav / .mp3) with `gap` seconds of silence between them.
+    Nothing is re-processed: every part keeps its own loudness, and its own edge silence is part of the pause."""
+    if not wavs:
+        raise EngineError('אין קטעים מוכנים לחיבור')
+    ch = 2 if style == 'radio' else 1
+    args, graph = [], ''
+    for i, w in enumerate(wavs):
+        args += ['-i', w]
+        graph += f'[{i}:a]aformat=sample_rates={SR}:channel_layouts={"stereo" if ch == 2 else "mono"}' + (f',apad=pad_dur={gap}' if i < len(wavs) - 1 else '') + f'[a{i}];'
+    graph += ''.join(f'[a{i}]' for i in range(len(wavs))) + f'concat=n={len(wavs)}:v=0:a=1[out]'
+    wav, mp3 = out_base + '.wav', out_base + '.mp3'
+    code, err = _run(['-y', *args, '-filter_complex', graph, '-map', '[out]', '-ar', str(SR), '-ac', str(ch), '-c:a', 'pcm_s24le' if style == 'radio' else 'pcm_s16le', wav])
+    if code or not os.path.exists(wav):
+        raise EngineError('החיבור נכשל: ' + (err.strip().splitlines() or ['שגיאה לא ידועה'])[-1][:160])
+    _run(['-y', '-i', wav, '-c:a', 'libmp3lame', '-b:a', '320k' if style == 'radio' else '192k', '-ar', str(SR), '-ac', str(ch), mp3])
+    return duration(wav)
+
+
+def to_mp3_small(src, dst):
+    """a short microphone clip -> a small mono mp3 a model can listen to -> seconds."""
+    code, err = _run(['-y', '-i', src, '-vn', '-ac', '1', '-ar', '16000', '-af', 'highpass=f=70', '-c:a', 'libmp3lame', '-b:a', '48k', dst], timeout=60)
+    if code or not os.path.exists(dst):
+        raise EngineError('ההקלטה לא נקראה כקובץ קול')
+    return duration(dst)
+
+
 def to_wav(src, dst, clean=False):
     """any upload -> a mono 48 kHz working copy. clean: a light tidy-up for a raw microphone take."""
     f = ['aformat=channel_layouts=mono', f'aresample={SR}']

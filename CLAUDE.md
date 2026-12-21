@@ -5,13 +5,18 @@ It is not part of any larger system. There is no campaign manager, no ad account
 nothing in this repo should ever import from, read from or write to another project on the machine.
 
 ## What it does
-Three ways in, one list of finished clips:
+Four ways in, one list of finished clips:
 1. **Flyer → clips.** Upload a deals flyer (PDF / image). Gemini vision reads the page into a deals table (name, price,
    unit, badges such as "הכי זול בעיר", limits, category). The person picks categories, an opener, a length (10/15/20/30 s)
    and how many deals (or "as many as fit"). Gemini writes one spoken line per deal, a second Gemini pass reviews the
    copy against the flyer, the system fits the number of lines to the length, the narrator reads, the audio is mastered.
 2. **Text → narration.** Free text, reviewed by Gemini (Hebrew, numbers and prices in words), read and mastered.
-3. **Recording → narration.** A take recorded in the browser or uploaded, re-voiced by the ElevenLabs voice changer
+3. **Segments ("מקבצים") → a clip per segment.** A box per segment with "+" to add, ↑ ↓ ✕ to reorder / remove; a long text pasted
+   into a box (or into "טקסט ארוך אחד") is split on blank lines (`hebrew.split_segments`). `POST /api/segments` makes ONE folder with
+   `<folder> - מקבץ 01.wav/.mp3 ...`; each segment is a clip of its own (play, download, `clip/redo` → ` v2`, `segment/retry` after a failure),
+   read as written (reading rules + pronunciation rows, no model rewrite). `GET /media/group/<gid>/zip|mp3|wav`: all segments, or one joined
+   file with 0.6 s between them (`engine.join_clips`, nothing re-processed).
+4. **Recording → narration.** A take recorded in the browser or uploaded, re-voiced by the ElevenLabs voice changer
    (same timing and emphasis, narrator's voice) or kept in the person's own voice, then mastered.
 
 **Advertisers ("מפרסמים")** are saved settings per store: narrator, style, energy, openers, closing line, default
@@ -35,7 +40,8 @@ No build step, no framework: Python standard library server + three static files
 | `deals.py` | flyer → deals (Gemini vision), script writing, review, fitting lines to a length |
 | `hebrew.py` | Hebrew reading rules, deterministic: `finalize(text, rows)` = digits→words with gender agreement, `fix_agreement`, abbreviations, pronunciation rows; `say_price(77.9, 'kg')` → "שבעים ושבע תשעים לקילו". Rules: `docs/hebrew-reading-rules.md`; tests: `python -m unittest discover tests` |
 | `music.py` | the music library (`data/music/`, gitignored): upload / rename / delete / list; tracks are `m<10 hex>` ids |
-| `gemini.py` | tiny Gemini client |
+| `gemini.py` | tiny Gemini client (text, images, audio) |
+| `saying.py` | pronunciation without niqqud: a recorded word → spellings (`from_recording`), a name's usual pronunciation (`suggest`), one cached request per text that lists words likely to be misread (`check`) |
 | `pdf_render.py` | renders PDF pages to PNG; run as its own `python -I` process because the PDF is untrusted |
 | `config.py` | `.env` loader; `python config.py add <name>` creates a personal link token |
 | `static/` | `index.html`, `app.js`, `app.css` (Hebrew, RTL, phone first) |
@@ -47,8 +53,22 @@ No build step, no framework: Python standard library server + three static files
 `POST /api/script` (write + review copy, free) · `POST /api/clip` (`kind: flyer | text`) ·
 `POST /api/take/upload?name=&mode=pro|own&voice=&style=&energy=&profile=` (raw body) ·
 `POST /api/preview` (cached sample of a voice / style / opener) · `/api/profile/save` · `/api/profile/delete` ·
-`POST /api/music/upload?name=` (raw body) · `/api/music/rename` · `/api/music/delete` · `GET /media/music/<id>` · `/api/clip/music {id,music}` (new version with background music, no narrator spend) · `GET /media/<clip id>/dmp3|dwav` (voice-only files) · `/api/clip/delete` · `/api/clip/redo {id,text}` (corrected text, same folder, ` v2` suffix) · `/api/spoken` · `/api/say/save` `/api/say/add` (pronunciation lists) · `GET /media/<clip id>/mp3|wav|zip` · `GET /media/preview/<key>-<style>`.
+`POST /api/music/upload?name=` (raw body) · `/api/music/rename` · `/api/music/delete` · `GET /media/music/<id>` · `/api/clip/music {id,music}` (new version with background music, no narrator spend) · `GET /media/<clip id>/dmp3|dwav` (voice-only files) · `/api/clip/delete` · `/api/clip/redo {id,text}` (corrected text, same folder, ` v2` suffix) · `/api/spoken` · `/api/say/save` `/api/say/add {word,spoken | rows, profile}` (pronunciation lists) · `/api/say/listen?word=&name=` (raw body: the person saying the word) · `/api/say/suggest {word}` · `/api/say/check {text,profile}` · `/api/say/reject {words}` · `/api/segments` · `/api/segment/retry` · `/api/split` · `/api/deal/line` `/api/deal/hear` `/api/deal/save {flyer,deal,line,redo}` · `GET /media/group/<gid>/zip|mp3|wav` · `GET /media/<clip id>/mp3|wav|zip` · `GET /media/preview/<key>-<style>`.
 Every POST must carry the header `X-NS: 1`.
+
+## Pronunciation without niqqud
+The dictionary is still rows of `written=spoken` (advertiser first, then the room's global list) applied by `hebrew.finalize`. Three ways to fill a row
+without typing niqqud, all on the same row widget (`sayRow` in app.js): the microphone (MediaRecorder → `/api/say/listen` → Gemini hears it and
+returns spellings), "Gemini" (`/api/say/suggest`, the usual Israeli pronunciation), or typing. ▶ plays the spelling in the narrator's voice.
+Before a read the page asks `/api/say/check` (mode "לשאול אותי": a list to tick; "לתקן לבד": rows marked `sure` are saved silently; "בלי בדיקה").
+Answers are cached per text in `data/_saycheck.json`; unticked words go to `sayNo` and are not proposed again.
+Order of spellings offered, from tests against eleven_v3: phonetic niqqud, plain respelling with vowel letters, Latin letters last (foreign accent).
+
+## One deal on its own
+Every row of the deals table has ▶ (`/api/deal/hear`: that deal's line through the cached preview) and "תיקון" (the person's own line for the deal,
+kept in `deal.line`; `deals.line_of`). `make_script` uses an own line as it is, and the reviewer may not touch it. `/api/deal/save` with `redo`
+re-reads only the finished clips that say this deal (`clip['lines']`), each once, as a new version (`clip_redo`). A clip is one continuous read,
+so it is not stitched from per-deal audio.
 
 ## Background music
 Options per job / per advertiser (`music`): `{track, level soft|medium|strong, intro 0|0.5|1, tail 0.5..2, start random|begin, duck}`.

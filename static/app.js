@@ -1,4 +1,4 @@
-/* Narration Studio - the page. Server: server.py. Three ways in (flyer, text, recording), one shelf of finished clips.
+/* Narration Studio - the page. Server: server.py. Four ways in (flyer, text, segments, recording), one shelf of finished clips.
    An advertiser ("מפרסם") is a saved set of audio and script settings; picking one fills everything in.
    Every choice has a small play button: the sample is made once on the server and kept. */
 (function () {
@@ -7,8 +7,8 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const LS = 'narration-studio-ui';
   const ui = Object.assign({ tab: 'flyer', ad: '', voice: '', style: 'radio', energy: 'normal', flyer: '', cats: [], opener: '', openerCustom: '', seconds: 20, count: 0,
-    closer: 'short', closerText: '', text: '', takeMode: 'pro', music: { track: '', level: 'medium', intro: 0, tail: 1, start: 'random', duck: true } }, (() => { try { return JSON.parse(localStorage.getItem(LS) || '{}'); } catch { return {}; } })());
-  const T = { draft: null, busy: '', err: {}, open: {}, rec: null, saveTimer: 0, dirtyFlyer: null, deskSig: '', shelfSig: '', tableOpen: false };
+    closer: 'short', closerText: '', text: '', segs: [''], segName: '', segGroup: '', sayMode: 'ask', takeMode: 'pro', music: { track: '', level: 'medium', intro: 0, tail: 1, start: 'random', duck: true } }, (() => { try { return JSON.parse(localStorage.getItem(LS) || '{}'); } catch { return {}; } })());
+  const T = { draft: null, busy: '', err: {}, open: {}, redo: {}, lastSeg: 0, wrec: null, checkDone: null, deal: null, rec: null, saveTimer: 0, dirtyFlyer: null, deskSig: '', shelfSig: '', tableOpen: false };
   let S = null;
   const A = new Audio(); let playing = '';
   const save = () => { try { localStorage.setItem(LS, JSON.stringify(ui)); } catch { /* private mode */ } };
@@ -73,10 +73,10 @@
   }
 
   // one sample at a time; the button shows it is on its way
-  async function hear(el, body) {
+  async function hear(el, body, path) {
     if (el.disabled) return;
     const old = el.innerHTML; el.disabled = true; el.innerHTML = '<span class="spin"></span>';
-    try { const r = await api('/api/preview', body); A.pause(); playing = ''; A.src = r.url; await A.play().catch(() => {}); if (S) renderShelf(); }
+    try { const r = await api(path || '/api/preview', body); A.pause(); playing = ''; A.src = r.url; await A.play().catch(() => {}); if (S) renderShelf(); }
     catch (err) { toast(err.message); }
     el.disabled = false; el.innerHTML = old;
   }
@@ -144,7 +144,7 @@
           <input class="in" data-d="name" value="${esc(x.name)}" aria-label="שם המוצר">
           <input class="in price" data-d="price" inputmode="decimal" value="${x.price == null ? '' : Number(x.price).toFixed(2)}" aria-label="מחיר">
           <select class="in" data-d="unit" aria-label="יחידה">${UNITS.map(([k, l]) => `<option value="${k}" ${x.unit === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <div class="tags">${x.qty > 1 ? `<span>${x.qty} ב-</span>` : ''}${(x.badges || []).map((b) => `<b>${esc(b)}</b>`).join('')}${x.details ? `<span>${esc(x.details)}</span>` : ''}${x.limits ? `<span>${esc(x.limits)}</span>` : ''}
+          <div class="tags"><button type="button" class="mini" data-a="deal-hear" data-i="${i}" title="לשמוע רק את המבצע הזה" aria-label="לשמוע את ${esc(x.name)}">▶</button><button type="button" class="mini" data-a="deal-fix" data-i="${i}" title="לתקן את מה שהקריין אומר על המבצע הזה, או הגייה של מילה">תיקון</button>${x.line ? '<span class="own">נוסח מתוקן</span>' : ''}${x.qty > 1 ? `<span>${x.qty} ב-</span>` : ''}${(x.badges || []).map((b) => `<b>${esc(b)}</b>`).join('')}${x.details ? `<span>${esc(x.details)}</span>` : ''}${x.limits ? `<span>${esc(x.limits)}</span>` : ''}
             <select data-d="category" aria-label="קטגוריה">${cats.map((k) => `<option ${k === x.category ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></div></div>`)).join('')).join('')}</div></details>
       <span class="lab">פתיח</span>
       <div class="with-play"><select class="in" data-f="opener">${ops.map((o) => `<option value="${esc(o)}" ${ui.opener === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option value="" ${ui.opener === '' ? 'selected' : ''}>שהמערכת תכתוב פתיח</option><option value="__custom" ${ui.opener === '__custom' ? 'selected' : ''}>פתיח משלי…</option></select>
@@ -156,7 +156,7 @@
       ${ui.closer === 'custom' ? `<input class="in gap" data-f="closerText" value="${esc(ui.closerText)}" placeholder="משפט הסיום, כמו שהקריין אומר אותו" maxlength="160" aria-label="משפט סיום משלי">` : ''}
       ${d ? `<div class="draft"><div class="fit"><strong>${d.est} שנ'</strong><span class="${d.est > d.seconds + 0.5 ? 'over' : ''}">צפי, מתוך ${d.seconds}</span><span>${d.n} מבצעים</span><span class="hint" style="margin:0">האורך הסופי נמדד אחרי ההקראה ומתוקן לבד</span></div>
         <textarea class="in" rows="6" data-f="draftText" maxlength="1500" aria-label="המלל של הקטע">${esc(d.text)}</textarea>
-        <div class="acts" style="margin:6px 0"><button class="btn line" data-a="fix-say" data-t="draftText" title="מסמנים מילה בטקסט ואומרים איך להגיד אותה">תקן הגייה</button></div>
+        ${sayTools('draftText')}
         <span class="lab">כך זה יישלח לקריין (מספרים, הגייה): ההקראה מתחילה רק אחרי "להפיק קריינות"</span><p class="spoken" dir="auto" data-spoken>${esc(T.spoken || '')}</p>
         <p class="hint">${(d.notes || []).length ? 'Gemini עבר על המלל מול העלון. מה שתוקן:' : 'Gemini עבר על המלל מול העלון ולא מצא מה לתקן.'}</p>${notesHtml(d.notes, d.reviewOk)}</div>` : ''}
       ${err}${T.busy === 'write' || T.busy === 'each' ? '<p class="hint">כותב את המלל ובודק אותו מול העלון. זה לוקח עד דקה וחצי.</p>' : ''}
@@ -215,10 +215,69 @@
     playing = ''; A.src = '/media/music/' + id; A.play().catch(() => toast('הקובץ לא נטען')); if (S) renderShelf();
   }
 
+  // the pronunciation tools under any text: fix one word (type / record / ask Gemini), or let Gemini look over the whole text
+  const SAY_MODES = [['ask', 'לשאול אותי'], ['auto', 'לתקן לבד'], ['off', 'בלי בדיקה']];
+  function sayTools(key) {
+    return `<div class="acts" style="margin:6px 0"><button class="btn line" data-a="fix-say" data-t="${key}" title="מסמנים מילה בטקסט, ואז מקליטים או כותבים איך אומרים אותה. בלי ניקוד">תקן הגייה</button>
+      <button class="btn line" data-a="say-check" data-t="${key}" ${T.busy ? 'disabled' : ''} title="Gemini מחפש שמות, מותגים ומילים לועזיות שהקריין עלול לקרוא לא נכון">${T.busy === 'check' ? '<span class="spin"></span>' : ''}בדיקת הגייה</button></div>
+      <div class="saymode"><span class="lab">בדיקת הגייה של Gemini לפני ההקראה</span><div class="seg">${SAY_MODES.map(([k, l]) => `<button data-a="set" data-k="sayMode" data-v="${k}" aria-pressed="${ui.sayMode === k}">${l}</button>`).join('')}</div></div>`;
+  }
+  const taOf = (key) => document.querySelector(key === 'seg' ? `[data-f="seg"][data-i="${T.lastSeg || 0}"]` : `[data-f="${key}"]`);
+  const textOf = (key) => (key === 'seg' ? ui.segs.map((t) => t.trim()).filter(Boolean).join('\n\n') : (taOf(key) || {}).value || '');
+
+  // ---------------------------------------------------------------- segments: one box per segment, a clip per box
+  const splitSegs = (t) => String(t || '').replace(/\r\n?/g, '\n').split(/\n(?:[ \t\u00a0\u200e\u200f]*\n)+/)
+    .map((p) => p.split('\n').map((l) => l.replace(/[ \t\u00a0]+/g, ' ').trim()).filter(Boolean).join('\n')).filter(Boolean);
+  function segsPanel() {
+    if (!Array.isArray(ui.segs) || !ui.segs.length) ui.segs = [''];
+    const n = ui.segs.length, full = ui.segs.filter((t) => t.trim()).length;
+    return `<div class="panel"><h2>קריינות לפי מקבצים</h2>
+      <p class="hint">כל מקבץ הופך לקטע נפרד, באותו קריין, סגנון ומוזיקה. אפשר להדביק טקסט ארוך לתוך מקבץ: שורת רווח בין פסקאות מחלקת אותו לבד.</p>
+      <span class="lab">שם לעבודה. ריק: המילים הראשונות</span><input class="in" data-f="segName" value="${esc(ui.segName)}" maxlength="40" placeholder="למשל: מבצעי סוף שבוע">
+      ${ui.segs.map((t, i) => `<div class="segbox"><div class="seghead"><b>מקבץ ${i + 1}</b><span class="hint" style="margin:0"><span data-segcount="${i}">${t.length}</span> תווים</span>
+        <span class="sp"><button type="button" class="mini" data-a="seg-up" data-i="${i}" ${i ? '' : 'disabled'} aria-label="להעלות את מקבץ ${i + 1}">↑</button><button type="button" class="mini" data-a="seg-down" data-i="${i}" ${i < n - 1 ? '' : 'disabled'} aria-label="להוריד את מקבץ ${i + 1}">↓</button><button type="button" class="mini" data-a="seg-del" data-i="${i}" aria-label="למחוק את מקבץ ${i + 1}">✕</button></span></div>
+        <textarea class="in" rows="3" data-f="seg" data-i="${i}" maxlength="${S.textMax}" dir="auto" placeholder="${i ? 'הטקסט של המקבץ הזה' : 'כותבים או מדביקים כאן את המקבץ הראשון'}">${esc(t)}</textarea></div>`).join('')}
+      <button type="button" class="btn line addseg" data-a="seg-add" ${n >= (S.segMax || 20) ? 'disabled' : ''}>+ מקבץ</button>
+      <details class="table" ${T.pasteOpen ? 'open' : ''} data-segpaste><summary>טקסט ארוך אחד, לחלק לפי שורות רווח</summary>
+        <textarea class="in gap" rows="5" data-f="segPaste" dir="auto" placeholder="מדביקים כאן את כל הטקסט. כל פסקה שמופרדת בשורה ריקה תהפוך למקבץ.">${esc(T.paste || '')}</textarea>
+        <div class="acts" style="margin-top:8px"><button type="button" class="btn line" data-a="seg-split">לחלק למקבצים</button></div></details>
+      ${sayTools('seg')}
+      ${T.err.segs ? `<p class="err">${esc(T.err.segs)}</p>` : ''}
+      <div class="acts"><button class="btn go" data-a="speak-segs" ${T.busy || !full ? 'disabled' : ''}>${T.busy === 'segs' ? '<span class="spin"></span>' : ''}להפיק ${full > 1 ? full + ' מקבצים' : 'מקבץ'}</button></div></div><div id="segres"></div>`;
+  }
+  function segGroups() {
+    const g = {};
+    (S.clips || []).forEach((c) => { if (!c.group) return; g[c.group] = g[c.group] || { id: c.group, name: c.groupName, segs: {} }; if (!g[c.group].segs[c.seg]) g[c.group].segs[c.seg] = c; });
+    return g;
+  }
+  function segRow(c) {
+    const nm = `מקבץ ${c.seg}`, short = esc((c.text || '').replace(/\s+/g, ' ').slice(0, 70));
+    if (c.status === 'working') return `<div class="clip work"><div class="play"><span class="spin"></span></div><div class="nm">${nm}</div><div class="meta">${esc(c.step || 'בהכנה')}</div></div>`;
+    const open = T.open['s' + c.id], txt = T.redo[c.id] == null ? (c.text || '') : T.redo[c.id];
+    if (c.status === 'error') return `<div class="clip bad"><div class="play" style="background:var(--soft);color:var(--ink)">!</div><div class="nm">${nm}</div><div class="meta err" style="margin:0;white-space:normal">${esc(c.error || 'נכשל')}</div>
+      <div class="more"><textarea class="in" rows="3" data-redo="${c.id}" maxlength="1500" dir="auto">${esc(txt)}</textarea><div class="acts" style="margin:6px 0"><button class="btn line" data-a="seg-retry" data-id="${c.id}">לנסות שוב</button></div></div></div>`;
+    const on = playing === c.id && !A.paused, ver = / v(\d+)$/.exec(c.name);
+    return `<div class="clip"><button class="play ${on ? 'on' : ''}" data-a="play" data-id="${c.id}" aria-label="${on ? 'להשהות' : 'לנגן'} את ${nm}">${on ? ICON.pause : ICON.play}</button>
+      <button class="nm" data-a="seg-open" data-id="${c.id}" aria-expanded="${!!open}">${nm}${ver ? ` (גרסה ${ver[1]})` : ''}</button><span class="len">${secs(c.dur)}</span><div class="meta">${short}</div>
+      ${(c.warn || []).map((w) => `<div class="warn">${esc(w)}</div>`).join('')}${playing === c.id ? `<div class="bar"><span data-bar="${c.id}"></span></div>` : ''}
+      <div class="more"><div class="dl"><a href="/media/${c.id}/mp3?dl=1">MP3</a><a href="/media/${c.id}/wav?dl=1">WAV</a><button data-a="seg-open" data-id="${c.id}">${open ? 'לסגור' : 'לתקן ולהקריא שוב'}</button></div>
+      ${open ? `<textarea class="in gap" rows="3" data-redo="${c.id}" maxlength="1500" dir="auto">${esc(txt)}</textarea>${c.spoken && c.spoken !== c.text ? `<p class="hint" dir="auto">נשלח לקריין: ${esc(c.spoken)}</p>` : ''}
+        <div class="acts" style="margin:6px 0"><button class="btn line" data-a="clip-redo" data-id="${c.id}">להקריא מחדש רק את המקבץ הזה</button></div>` : ''}</div></div>`;
+  }
+  function renderSegRes() {
+    const el = $('segres'); if (!el) return;
+    const gs = segGroups(), g = gs[ui.segGroup] || Object.values(gs)[0];
+    if (!g) { el.innerHTML = ''; return; }
+    const rows = Object.keys(g.segs).map(Number).sort((a, b) => a - b).map((k) => g.segs[k]);
+    const ready = (S.clips || []).some((c) => c.group === g.id && c.status === 'ready');
+    el.innerHTML = `<div class="panel"><h2>${esc(g.name || 'מקבצים')}</h2><p class="hint" style="margin:0 0 10px">${rows.filter((c) => c.status === 'ready').length} מתוך ${rows.length} מקבצים מוכנים. כל מקבץ מתנגן, יורד ומתוקן בנפרד.</p>
+      ${rows.map(segRow).join('')}${ready ? `<div class="clip-all dl"><a href="/media/group/${g.id}/zip">להוריד הכול (ZIP)</a><a href="/media/group/${g.id}/mp3">קובץ אחד ברצף, MP3</a><a href="/media/group/${g.id}/wav">ברצף, WAV</a></div>` : ''}</div>`;
+  }
+
   function textPanel() {
     return `<div class="panel"><h2>טקסט לקריינות</h2>
       <textarea class="in" rows="6" data-f="text" maxlength="${S.textMax}" placeholder="כותבים כאן את מה שהקריין יקריא">${esc(ui.text)}</textarea>
-      <div class="acts" style="margin:6px 0"><button class="btn line" data-a="fix-say" data-t="text">תקן הגייה</button></div>
+      ${sayTools('text')}
       <span class="lab">כך זה יישלח לקריין</span><p class="spoken" dir="auto" data-spoken>${esc(T.spoken || '')}</p>
       <p class="hint"><span data-count>${ui.text.length}</span> מתוך ${S.textMax} תווים. לפני ההקראה Gemini עובר על המלל: עברית, מספרים ומחירים במילים. ההערות שלו מופיעות על הקטע.</p>
       ${T.err.text ? `<p class="err">${esc(T.err.text)}</p>` : ''}
@@ -236,16 +295,17 @@
   }
 
   function renderDesk() {
-    const tabs = [['flyer', 'עלון מבצעים', 'PDF שהופך לקטעים'], ['text', 'טקסט', 'כותבים, הקריין מקריא'], ['take', 'הקלטה', 'הקול שלך, מקצועי']];
-    const act = document.activeElement, key = act && act.dataset ? act.dataset.f : '', pos = act && act.selectionStart;
+    const tabs = [['flyer', 'עלון מבצעים', 'PDF שהופך לקטעים'], ['text', 'טקסט', 'כותבים, הקריין מקריא'], ['segs', 'מקבצים', 'קטע נפרד לכל מקבץ'], ['take', 'הקלטה', 'הקול שלך, מקצועי']];
+    const act = document.activeElement, key = act && act.dataset ? act.dataset.f : '', pos = act && act.selectionStart, actI = act && act.dataset ? act.dataset.i : '';
     const deals = $('desk').querySelector('.deals'), scroll = deals ? deals.scrollTop : 0;
     $('desk').innerHTML = `${adsRow()}
       <div class="ways" role="tablist">${tabs.map(([k, l, h]) => `<button role="tab" data-a="tab" data-v="${k}" aria-selected="${ui.tab === k}">${l}<small>${h}</small></button>`).join('')}</div>
       ${!S.ready.narrator ? '<div class="panel"><p class="err" style="margin:0">חסר מפתח ElevenLabs בשרת, אז אי אפשר להפיק קול.</p></div>' : ''}
-      ${ui.tab === 'flyer' ? flyerPanel() : ui.tab === 'text' ? textPanel() : takePanel()}
+      ${ui.tab === 'flyer' ? flyerPanel() : ui.tab === 'text' ? textPanel() : ui.tab === 'segs' ? segsPanel() : takePanel()}
       ${soundPanel()}${musicPanel()}`;
-    if (key && ['text', 'draftText', 'openerCustom', 'closerText'].includes(key)) { const el = $('desk').querySelector(`[data-f="${key}"]`); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* not a text field */ } } }
+    if (key && ['text', 'draftText', 'openerCustom', 'closerText', 'seg', 'segName', 'segPaste'].includes(key)) { const el = $('desk').querySelector(key === 'seg' ? `[data-f="seg"][data-i="${actI}"]` : `[data-f="${key}"]`); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* not a text field */ } } }
     const d2 = $('desk').querySelector('.deals'); if (d2) d2.scrollTop = scroll;
+    renderSegRes();
   }
 
   // ---------------------------------------------------------------- shelf
@@ -265,10 +325,10 @@
       <span class="len" title="${c.seconds ? `יעד ${c.seconds} שניות` : 'אורך בשניות'}">${secs(c.dur)}</span><div class="meta">${esc(meta)}</div>
       ${c.note ? `<div class="warn">${esc(c.note)}</div>` : ''}${(c.warn || []).map((w) => `<div class="warn">${esc(w)}</div>`).join('')}
       ${playing === c.id ? `<div class="bar"><span data-bar="${c.id}"></span></div>` : ''}
-      ${open ? `<div class="more">${c.kind !== 'take' && c.text ? `<span class="lab">תיקון אחרי הקראה: מתקנים את הטקסט, ואז מקריאים מחדש (גרסה חדשה באותה תיקייה)</span><textarea class="in" rows="4" data-redo="${c.id}" maxlength="1500" dir="auto">${esc(c.text)}</textarea>
+      ${open ? `<div class="more">${c.kind !== 'take' && c.text ? `<span class="lab">תיקון אחרי הקראה: מתקנים את הטקסט, ואז מקריאים מחדש (גרסה חדשה באותה תיקייה)</span><textarea class="in" rows="4" data-redo="${c.id}" maxlength="1500" dir="auto">${esc(T.redo[c.id] == null ? c.text : T.redo[c.id])}</textarea>
         ${c.spoken && c.spoken !== c.text ? `<p class="hint" dir="auto">נשלח לקריין: ${esc(c.spoken)}</p>` : ''}<div class="acts" style="margin:6px 0"><button class="btn line" data-a="clip-redo" data-id="${c.id}">להקריא מחדש עם התיקון</button></div>` : `<p dir="auto">${esc(c.text || '')}</p>`}
         ${(c.notes || []).length ? `<p class="hint">הערות הבדיקה של Gemini:</p>${notesHtml(c.notes)}` : ''}
-        <div class="dl"><a href="/media/${c.id}/mp3?dl=1">MP3</a><a href="/media/${c.id}/wav?dl=1">WAV</a><a href="/media/${c.id}/zip">כל התיקייה (ZIP)</a>
+        <div class="dl"><a href="/media/${c.id}/mp3?dl=1">MP3</a><a href="/media/${c.id}/wav?dl=1">WAV</a><a href="/media/${c.id}/zip">כל התיקייה (ZIP)</a>${c.group ? `<a href="/media/group/${c.group}/zip">כל המקבצים (ZIP)</a><a href="/media/group/${c.group}/mp3">המקבצים ברצף, MP3</a>` : ''}
         ${c.dry ? `<a href="/media/${c.id}/dmp3?dl=1">קול בלבד MP3</a><a href="/media/${c.id}/dwav?dl=1">קול בלבד WAV</a>` : ''}<button data-a="clip-music" data-id="${c.id}">הוסף מוזיקה</button>
         ${c.text && c.kind !== 'take' ? `<button data-a="clip-reuse" data-id="${c.id}">להשתמש במלל שוב</button>` : ''}<button data-a="clip-del" data-id="${c.id}">להסיר מהרשימה</button></div>
         ${(c.checks || []).length ? `<ul class="checks">${c.checks.map((k) => `<li class="${k[0] === '✗' ? 'no' : ''}">${esc(k)}</li>`).join('')}</ul>` : ''}
@@ -277,6 +337,7 @@
   function renderShelf() {
     const clips = S.clips || [];
     const foot = S.publicUrl ? `<p class="hint foot">הכתובת של האולפן כרגע: <span dir="ltr">${esc(S.publicUrl)}</span>. נכנסים אליה עם הקישור האישי.</p>` : '';
+    renderSegRes();
     if (!clips.length) { $('shelf').innerHTML = `<h2>מה שהופק</h2><p class="empty">עוד אין קטעים. הקטע הראשון שתפיק יופיע כאן, עם הורדה של MP3, WAV ותיקייה מלאה.</p>${foot}`; return; }
     let html = '<h2>מה שהופק</h2>', day = '';
     clips.forEach((c) => { if (c.date !== day) { day = c.date; html += `<div class="day">${dayLabel(day)}</div>`; } html += clipBox(c); });
@@ -287,30 +348,141 @@
 
 
   // ---------------------------------------------------------------- pronunciation rows: written -> how it is said, each with a ▶ test
-  function sayRow(r) {
-    const [w, c] = String(r || '').split('=');
-    return `<div class="sayrow"><input class="in" data-sw value="${esc(w || '')}" placeholder="איך זה כתוב (מזוז)" aria-label="המילה כפי שהיא כתובה"><input class="in" data-sc value="${esc(c || '')}" placeholder="איך להגיד (מָזוּז)" aria-label="איך הקריין אומר אותה"><button type="button" class="hear" data-a="say-hear" aria-label="לשמוע">▶</button><button type="button" class="link" data-a="say-del" aria-label="למחוק שורה">✕</button></div>`;
+  // every row can be typed, recorded (the microphone: say the word, Gemini writes a spelling the narrator reads the same way)
+  // or asked from Gemini (the usual Israeli pronunciation of a name or a brand). Nobody has to type niqqud.
+  const optsHtml = (say, ops, heard) => `${say ? `<span class="hint" style="margin:0">${heard ? 'שמעתי' : 'נהגה'}: <b dir="ltr">${esc(say)}</b></span>` : ''}${(ops || []).map((o) => `<button type="button" class="chip" data-a="say-opt" data-v="${esc(o.spoken)}" title="${esc(o.kind)}. לחיצה בוחרת ומשמיעה">${esc(o.spoken)}<span class="n">${esc(o.kind)}</span></button>`).join('')}`;
+  function sayRow(r, o) {
+    o = o || {};
+    const [w, c] = Array.isArray(r) ? r : String(r || '').split('=');
+    return `<div class="sayrow">${o.check ? '<input type="checkbox" data-ck checked aria-label="לשמור את התיקון הזה">' : ''}
+      <input class="in" data-sw value="${esc(w || '')}" ${o.check ? 'readonly' : ''} placeholder="איך זה כתוב (יטבתה)" aria-label="המילה כפי שהיא כתובה"><input class="in" data-sc value="${esc(c || '')}" placeholder="איך להגיד" aria-label="איך הקריין אומר אותה">
+      <button type="button" class="hear" data-a="say-rec" title="להקליט איך אומרים את המילה" aria-label="להקליט איך אומרים את המילה">${ICON.mic}</button><button type="button" class="hear" data-a="say-ai" title="הצעה של Gemini לפי ההגייה המקובלת">Gemini</button><button type="button" class="hear" data-a="say-hear" aria-label="לשמוע">▶</button>${o.check || o.single ? '' : '<button type="button" class="link" data-a="say-del" aria-label="למחוק שורה">✕</button>'}
+      <div class="sayopts" data-sayopts>${o.options ? optsHtml(o.say, o.options) : ''}</div></div>`;
   }
-  const sayEditor = (rows) => `<div class="saylist" data-saylist>${(rows || []).map(sayRow).join('')}</div><button type="button" class="link" data-a="say-add">+ מילה</button>`;
-  const sayRead = (root) => [...root.querySelectorAll('.sayrow')].map((r) => `${r.querySelector('[data-sw]').value.trim()}=${r.querySelector('[data-sc]').value.trim()}`).filter((x) => /^[^=]+=.+$/.test(x));
+  const sayEditor = (rows) => `<div class="saylist" data-saylist>${(rows || []).map((r) => sayRow(r)).join('')}</div><button type="button" class="link" data-a="say-add">+ מילה</button>`;
+  const sayRead = (root) => [...root.querySelectorAll('.sayrow')].filter((r) => r.querySelector('[data-sw]') && !(r.querySelector('[data-ck]') && !r.querySelector('[data-ck]').checked))
+    .map((r) => `${r.querySelector('[data-sw]').value.trim()}=${r.querySelector('[data-sc]').value.trim()}`).filter((x) => /^[^=]+=.+$/.test(x));
+  const sayPairs = (root) => sayRead(root).map((x) => ({ word: x.split('=')[0], spoken: x.slice(x.indexOf('=') + 1) }));
+  const sayHome = () => (ui.ad && ad() ? 'אצל ' + ad().name : 'בהגייה הכללית');
+  const wordBody = (spoken) => ({ voice: voiceId(), style: ui.style, energy: ui.energy, text: spoken, literal: true });
   function sayDialog() {
     $('dlg').innerHTML = `<form method="dialog" data-sayform><h2>הגייה כללית</h2>
-      <p class="hint">מילים שנאמרות לא נכון אצל כל המפרסמים. מפרסם יכול להגדיר הגייה משלו, והיא קודמת. ה-▶ משמיע איך הקריין אומר את הכתיב שבעמודה השנייה (עולה כמה תווים).</p>
+      <p class="hint">מילים שנאמרות לא נכון אצל כל המפרסמים. מפרסם יכול להגדיר הגייה משלו, והיא קודמת. לא צריך ניקוד: המיקרופון מקליט איך אומרים את המילה, Gemini מציע את ההגייה המקובלת, ו-▶ משמיע את התוצאה (עולה כמה תווים).</p>
       ${sayEditor(S.say)}<p class="err" data-dlg-err hidden></p>
       <div class="acts"><button class="btn go" value="save">לשמור</button><button class="btn line" value="cancel" formnovalidate>ביטול</button></div></form>`;
     $('dlg').showModal();
   }
-  // select a word in the text, say how it should sound: it is saved for the advertiser (or for everyone, with no advertiser)
-  async function fixPronunciation(ta) {
-    const w = ta.value.slice(ta.selectionStart, ta.selectionEnd).trim();
-    if (!w) return toast('מסמנים בטקסט את המילה שנאמרת לא נכון, ואז לוחצים "תקן הגייה"');
-    const c = prompt(`איך הקריין צריך להגיד "${w}"? אפשר עם ניקוד, למשל מָזוּז`, w);
-    if (!c || c.trim() === w) return;
-    try { await api('/api/say/add', { word: w, spoken: c.trim(), profile: ui.ad }); toast(ui.ad ? `נשמר אצל ${ad().name}` : 'נשמר בהגייה הכללית'); await refresh(false); spokenOf(ta.value); }
-    catch (err) { toast(err.message); }
+  function setOptions(row, r, heard) {
+    row.querySelector('[data-sc]').value = r.options[0].spoken;
+    row.querySelector('[data-sayopts]').innerHTML = optsHtml(r.heard, r.options, heard);
+    const ck = row.querySelector('[data-ck]'); if (ck) ck.checked = true;
+    hear(row.querySelector('[data-a="say-hear"]'), wordBody(r.options[0].spoken));
+  }
+  // the microphone on a row: a few seconds of the person saying the word. Click again to stop (it stops by itself after 6 seconds)
+  async function recWord(btn) {
+    if (T.wrec) { if (T.wrec.btn === btn) T.wrec.mr.stop(); return; }
+    const row = btn.closest('.sayrow'), word = row.querySelector('[data-sw]').value.trim();
+    if (!word) return toast('כותבים קודם את המילה, ואז מקליטים איך אומרים אותה');
+    if (!navigator.mediaDevices || !window.MediaRecorder) return toast('הדפדפן הזה לא מאפשר הקלטה כאן. אפשר לבקש הצעה מ-Gemini');
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } }); }
+    catch (e) { return toast(e && e.name === 'NotAllowedError' ? 'אין הרשאה למיקרופון. מאשרים אותה בדפדפן' : 'המיקרופון לא נפתח'); }
+    const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : {}), chunks = [], t0 = Date.now(), old = btn.innerHTML;
+    const timer = setTimeout(() => { if (mr.state === 'recording') mr.stop(); }, 6000);
+    btn.innerHTML = ICON.stop; btn.classList.add('recon'); btn.setAttribute('aria-label', 'לעצור את ההקלטה');
+    mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    mr.onstop = async () => {
+      clearTimeout(timer); stream.getTracks().forEach((x) => x.stop()); T.wrec = null; btn.classList.remove('recon'); btn.setAttribute('aria-label', 'להקליט איך אומרים את המילה');
+      if (Date.now() - t0 < 600 || !btn.isConnected) { btn.innerHTML = old; if (btn.isConnected) toast('ההקלטה קצרה מדי. לוחצים, אומרים את המילה, ולוחצים שוב'); return; }
+      btn.innerHTML = '<span class="spin"></span>'; btn.disabled = true;
+      try {
+        const type = mr.mimeType || mime || 'audio/webm';
+        const r = await api(`/api/say/listen?word=${encodeURIComponent(word)}&name=rec.${type.includes('mp4') ? 'm4a' : 'webm'}`, new Blob(chunks, { type }), true);
+        if (row.isConnected) setOptions(row, r, true);
+      } catch (e) { toast(e.message); }
+      btn.disabled = false; btn.innerHTML = old;
+    };
+    mr.start(); T.wrec = { mr, btn };
+    toast('מקליט. אומרים את המילה ולוחצים שוב לעצירה');
+  }
+  async function askWord(btn) {
+    const row = btn.closest('.sayrow'), word = row.querySelector('[data-sw]').value.trim();
+    if (!word) return toast('כותבים קודם את המילה');
+    if (btn.disabled) return;
+    const old = btn.innerHTML; btn.disabled = true; btn.innerHTML = '<span class="spin"></span>';
+    try { const r = await api('/api/say/suggest', { word }); if (!r.options.length) toast('ל-Gemini אין כתיב אחר להציע. אפשר להקליט איך אומרים'); else if (row.isConnected) setOptions(row, r, false); }
+    catch (e) { toast(e.message); }
+    btn.disabled = false; btn.innerHTML = old;
+  }
+  // one word: selected in the text (or typed in the box), then recorded / asked / typed. Saved for the advertiser, or for everyone with no advertiser
+  function fixPronunciation(ta) {
+    const w = ta ? ta.value.slice(ta.selectionStart, ta.selectionEnd).trim().slice(0, 60) : '';
+    T.fixTa = ta || null;
+    $('dlg').innerHTML = `<form method="dialog" data-fixform><h2>תיקון הגייה</h2>
+      <p class="hint">לא צריך ניקוד. ${w ? '' : 'כותבים את המילה (או מסמנים אותה בטקסט לפני שלוחצים "תקן הגייה"), ואז: '}המיקרופון מקליט איך אומרים אותה, "Gemini" מציע את ההגייה המקובלת, ואפשר גם לכתוב לבד כתיב שנשמע נכון. ▶ משמיע את המילה בקול של הקריין.</p>
+      <div class="saylist">${sayRow([w, ''], { single: true })}</div>
+      <p class="hint">נשמר ${esc(sayHome())}. מכאן והלאה המילה תיאמר כך בכל קטע.</p><p class="err" data-dlg-err hidden></p>
+      <div class="acts"><button class="btn go" value="save">לשמור</button><button class="btn line" value="cancel" formnovalidate>ביטול</button></div></form>`;
+    $('dlg').showModal();
+  }
+  // Gemini's list for a whole text. Checked rows are saved, unchecked ones are not proposed again
+  function checkDialog(props, producing) {
+    $('dlg').innerHTML = `<form method="dialog" data-checkform><h2>בדיקת הגייה</h2>
+      <p class="hint">Gemini מצא מילים שהקריין עלול לקרוא לא נכון, והציע איך לכתוב אותן כדי שייאמרו נכון. ▶ משמיע את ההצעה, והמיקרופון מאפשר להקליט במקומה. מה שמסומן נשמר ${esc(sayHome())}; מה שלא מסומן לא יוצע שוב.</p>
+      <div class="saylist">${props.map((p) => sayRow([p.word, p.spoken], { check: true, say: p.say, options: p.options })).join('')}</div><p class="err" data-dlg-err hidden></p>
+      <div class="acts"><button class="btn go" value="save">${producing ? 'לשמור ולהפיק' : 'לשמור'}</button>${producing ? '<button class="btn line" value="skip" formnovalidate>להפיק בלי תיקונים</button>' : ''}<button class="btn line" value="cancel" formnovalidate>ביטול</button></div></form>`;
+    $('dlg').showModal();
+  }
+  // before the narrator is paid: the check, by the chosen mode. -> false when the person backed out
+  async function sayGate(text) {
+    if (ui.sayMode === 'off' || !S.ready.writer || !text.trim()) return true;
+    let props;
+    try { props = (await api('/api/say/check', { text, profile: ui.ad })).proposals || []; } catch { return true; }
+    if (ui.sayMode === 'auto') {
+      props = props.filter((p) => p.sure);
+      if (props.length) { try { await api('/api/say/add', { rows: props.map((p) => ({ word: p.word, spoken: p.spoken })), profile: ui.ad }); toast('הגייה תוקנה לבד: ' + props.map((p) => p.word).join(', ')); } catch { /* the read goes on */ } }
+      return true;
+    }
+    if (!props.length) return true;
+    return new Promise((res) => { checkDialog(props, true); T.checkDone = res; });
+  }
+  async function sayCheckNow(key) {
+    const text = textOf(key);
+    if (!text.trim()) return toast('כותבים קודם טקסט');
+    if (T.busy) return;
+    T.busy = 'check'; renderDesk();
+    let r = null, msg = '';
+    try { r = await api('/api/say/check', { text, profile: ui.ad }); } catch (e) { msg = e.message; }
+    T.busy = ''; renderDesk();
+    if (!r) return toast(msg);
+    if (!r.proposals.length) return toast('Gemini לא מצא מילים שצריך לתקן');
+    T.fixTa = taOf(key); checkDialog(r.proposals, false);
+  }
+  $('dlg').addEventListener('close', () => {
+    if (T.wrec) T.wrec.mr.stop();
+    if (T.checkDone) { const f = T.checkDone; T.checkDone = null; f(false); }
+  });
+  // one deal of the flyer: what the narrator says for it, heard and corrected on its own
+  async function dealDialog(i) {
+    const f = flyer(), d = f && f.deals[i]; if (!d) return;
+    let r;
+    try { await flushDeals(); r = await api('/api/deal/line', { flyer: f.id, deal: d.id }); } catch (e) { return toast(e.message); }
+    T.deal = { flyer: f.id, deal: d.id, auto: r.auto };
+    const k = r.clips.length;
+    $('dlg').innerHTML = `<form method="dialog" data-dealform><h2>תיקון מבצע</h2>
+      <p class="hint">${esc(d.name)}. זה מה שהקריין אומר על המבצע הזה, כאן ובכל קטע שייכתב מהעלון. ▶ מקריא רק את השורה הזאת.</p>
+      <span class="lab">מה הקריין אומר</span><div class="with-play"><textarea class="in" rows="2" name="line" maxlength="300" dir="auto">${esc(r.line)}</textarea><button type="button" class="hear" data-a="deal-hear-line">▶ לשמוע</button></div>
+      ${r.own ? '<p class="hint"><button type="button" class="link" data-a="deal-auto">לחזור לנוסח האוטומטי</button></p>' : ''}
+      <span class="lab">מילה שנאמרת לא נכון? כותבים אותה כאן, ואז מקליטים איך אומרים או מבקשים הצעה מ-Gemini</span>
+      <div class="saylist">${sayRow(['', ''], { single: true })}</div><p class="hint"><button type="button" class="link" data-a="deal-word">לקחת את המילה שסימנתי בשורה למעלה</button>. ההגייה נשמרת ${esc(sayHome())}.</p>
+      ${k ? `<label class="hint" style="display:block;margin-top:10px"><input type="checkbox" name="redo"> להקריא מחדש גם את ${k === 1 ? 'הקטע' : k + ' הקטעים'} שכבר הופקו עם המבצע הזה (${esc(r.clips.map((c) => c.name).join(', '))}). רק הם מוקראים שוב, כגרסה חדשה באותה תיקייה, וזה נספר במכסה.</label>` : ''}
+      <p class="err" data-dlg-err hidden></p><div class="acts"><button class="btn go" value="save">לשמור</button><button class="btn line" value="cancel" formnovalidate>ביטול</button></div></form>`;
+    $('dlg').showModal();
   }
   async function spokenOf(text) {
     T.spoken = '';
+    if (!document.querySelector('[data-spoken]')) return;
     if (!text || !text.trim()) { const el = document.querySelector('[data-spoken]'); if (el) el.textContent = ''; return; }
     try { const r = await api('/api/spoken', { text, profile: ui.ad }); T.spoken = r.spoken; } catch { return; }
     const el = document.querySelector('[data-spoken]'); if (el) el.textContent = T.spoken;
@@ -344,11 +516,43 @@
     const f = e.target, act = (e.submitter || {}).value, id = f.dataset.adform;
     if (act === 'cancel') return;
     e.preventDefault();
+    if (!act && !f.hasAttribute('data-adform')) return;               // Enter inside a field is not a decision
     if (f.dataset.musicform) {
       const m = readMusic(f), err = f.querySelector('[data-dlg-err]');
       if (!m.track) { err.hidden = false; err.textContent = 'צריך לבחור קטע מוזיקה'; return; }
       try { await api('/api/clip/music', { id: f.dataset.musicform, music: m }); toast('גרסה עם מוזיקה בהכנה. היא תופיע ברשימה'); $('dlg').close(); T.open[f.dataset.musicform] = false; refresh(true); }
       catch (e2) { err.hidden = false; err.textContent = e2.message; }
+      return;
+    }
+    const dErr = (m) => { const el = f.querySelector('[data-dlg-err]'); el.hidden = false; el.textContent = m; };
+    if (f.hasAttribute('data-fixform')) {
+      const rows = sayPairs(f);
+      if (!rows.length) return dErr('צריך את המילה ואיך להגיד אותה. אפשר להקליט או לבקש הצעה מ-Gemini');
+      try { await api('/api/say/add', { rows, profile: ui.ad }); toast('נשמר ' + sayHome()); $('dlg').close(); await refresh(false); if (T.fixTa) spokenOf(T.fixTa.value); }
+      catch (e2) { dErr(e2.message); }
+      return;
+    }
+    if (f.hasAttribute('data-checkform')) {
+      const done = T.checkDone; T.checkDone = null;
+      try {
+        if (act === 'save') {
+          const rows = sayPairs(f), no = [...f.querySelectorAll('.sayrow')].filter((r) => !r.querySelector('[data-ck]').checked).map((r) => r.querySelector('[data-sw]').value);
+          if (rows.length) await api('/api/say/add', { rows, profile: ui.ad });
+          if (no.length) await api('/api/say/reject', { words: no });
+          if (rows.length) toast(`${rows.length} תיקוני הגייה נשמרו ${sayHome()}`);
+        }
+      } catch (e2) { T.checkDone = done; return dErr(e2.message); }
+      $('dlg').close(); if (done) done(true); else { await refresh(false); if (T.fixTa) spokenOf(T.fixTa.value); }
+      return;
+    }
+    if (f.hasAttribute('data-dealform')) {
+      try {
+        const rows = sayPairs(f);
+        if (rows.length) await api('/api/say/add', { rows, profile: ui.ad });
+        const r = await api('/api/deal/save', { flyer: T.deal.flyer, deal: T.deal.deal, line: f.querySelector('[name="line"]').value, redo: !!(f.querySelector('[name="redo"]') || {}).checked });
+        toast(r.redone.length ? `נשמר. ${r.redone.length === 1 ? 'הקטע מוקרא' : r.redone.length + ' קטעים מוקראים'} מחדש` + (r.skipped.length ? `. ${r.skipped.length} קטעים שהמלל שלהם נערך ביד לא שונו` : '') : r.skipped.length ? 'נשמר. הקטע לא הוקרא מחדש כי המלל שלו נערך ביד; אפשר לתקן אותו ברשימה' : 'התיקון נשמר');
+        T.draft = null; T.tableOpen = true; $('dlg').close(); refresh(true);
+      } catch (e2) { dErr(e2.message); }
       return;
     }
     if (f.hasAttribute('data-sayform')) {
@@ -391,6 +595,7 @@
   });
   const produce = () => run('produce', 'flyer', async () => {
     const d = T.draft;
+    if (!(await sayGate(d.text))) return;
     await api('/api/clip', Object.assign({ kind: 'flyer', flyer: d.flyer, script: d.script, n: d.n, text: d.text === d.auto ? '' : d.text, seconds: d.seconds, count: ui.count, label: d.label, notes: d.notes }, sound()));
     T.draft = null; toast('הקטע בהכנה. הוא יופיע ברשימה');
   });
@@ -405,7 +610,16 @@
     }
     toast(`${cats.length} קטעים בהכנה`);
   });
+  const speakSegs = () => run('segs', 'segs', async () => {
+    const segs = ui.segs.map((t) => t.trim()).filter(Boolean);
+    if (!segs.length) throw new Error('כותבים קודם לפחות מקבץ אחד');
+    if (!(await sayGate(segs.join('\n\n')))) return;
+    const r = await api('/api/segments', Object.assign({ segments: segs, name: ui.segName }, sound()));
+    ui.segGroup = r.group; save(); toast(`${segs.length > 1 ? segs.length + ' מקבצים' : 'המקבץ'} בהכנה`);
+  });
+  function setSegs(list) { ui.segs = list.length ? list.slice(0, S.segMax || 20) : ['']; save(); renderDesk(); }
   const speak = () => run('speak', 'text', async () => {
+    if (!(await sayGate(ui.text))) return;
     await api('/api/clip', Object.assign({ kind: 'text', text: ui.text }, sound()));
     toast('הקטע בהכנה. הוא יופיע ברשימה');
   });
@@ -474,14 +688,45 @@
     if (a === 'ad-new') return adForm(null);
     if (a === 'say-global') return sayDialog();
     if (a === 'say-add') { el.previousElementSibling.insertAdjacentHTML('beforeend', sayRow('')); return; }
+    if (a === 'say-rec') return recWord(el);
+    if (a === 'say-ai') return askWord(el);
+    if (a === 'say-opt') { const row = el.closest('.sayrow'); row.querySelector('[data-sc]').value = el.dataset.v; const ck = row.querySelector('[data-ck]'); if (ck) ck.checked = true; return hear(el, wordBody(el.dataset.v)); }
+    if (a === 'say-check') return sayCheckNow(el.dataset.t);
+    if (a === 'seg-add') return setSegs(ui.segs.concat(''));
+    if (a === 'seg-del') { const i = Number(el.dataset.i); if (ui.segs[i].trim() && !confirm(`למחוק את מקבץ ${i + 1}?`)) return; return setSegs(ui.segs.filter((_, k) => k !== i)); }
+    if (a === 'seg-up' || a === 'seg-down') { const i = Number(el.dataset.i), j = a === 'seg-up' ? i - 1 : i + 1, l = ui.segs.slice(); if (j < 0 || j >= l.length) return; [l[i], l[j]] = [l[j], l[i]]; return setSegs(l); }
+    if (a === 'seg-split') {
+      const ta = document.querySelector('[data-f="segPaste"]');
+      if (!ta || !ta.value.trim()) return toast('מדביקים קודם את הטקסט');
+      try { const r = await api('/api/split', { text: ta.value }); const cur = ui.segs.filter((t) => t.trim()); if (cur.length && !confirm(`להחליף את ${cur.length === 1 ? 'המקבץ שכבר כתוב' : cur.length + ' המקבצים שכבר כתובים'} ב-${r.segments.length} מקבצים מהטקסט?`)) return; T.paste = ''; T.pasteOpen = false; setSegs(r.segments); toast(`הטקסט חולק ל-${Math.min(r.segments.length, S.segMax || 20)} מקבצים` + (r.segments.length > (S.segMax || 20) ? `. אפשר עד ${S.segMax} בעבודה אחת, השאר לא נכנסו` : '')); }
+      catch (err) { toast(err.message); }
+      return;
+    }
+    if (a === 'speak-segs') return speakSegs();
+    if (a === 'seg-open') { T.open['s' + id] = !T.open['s' + id]; return renderSegRes(); }
+    if (a === 'seg-retry') {
+      const ta = el.closest('.clip').querySelector('[data-redo]');
+      try { await api('/api/segment/retry', { id, text: ta ? ta.value : '' }); delete T.redo[id]; } catch (err) { toast(err.message); }
+      return refresh(true);
+    }
+    if (a === 'deal-hear') { const f = flyer(), d = f && f.deals[Number(el.dataset.i)]; if (!d) return; try { await flushDeals(); } catch (err) { return toast(err.message); } return hear(el, { flyer: f.id, deal: d.id, voice: voiceId(), style: ui.style, energy: ui.energy, profile: ui.ad }, '/api/deal/hear'); }
+    if (a === 'deal-fix') return dealDialog(Number(el.dataset.i));
+    if (a === 'deal-auto') { el.closest('form').querySelector('[name="line"]').value = T.deal.auto; return; }
+    if (a === 'deal-word') { const f = el.closest('form'), ta = f.querySelector('[name="line"]'), w = ta.value.slice(ta.selectionStart, ta.selectionEnd).trim(); if (!w) return toast('מסמנים קודם מילה בשורה למעלה'); f.querySelector('[data-sw]').value = w; return; }
+    if (a === 'deal-hear-line') {
+      const f = el.closest('form'); let t = f.querySelector('[name="line"]').value.trim();
+      if (!t) return toast('כותבים קודם מה הקריין אומר');
+      sayPairs(f).forEach((p) => { t = t.split(p.word).join(p.spoken); });          // the word being corrected is heard before it is saved
+      return hear(el, { voice: voiceId(), style: ui.style, energy: ui.energy, text: t, profile: ui.ad });
+    }
     if (a === 'say-del') { el.closest('.sayrow').remove(); return; }
     if (a === 'say-hear') { const c = el.closest('.sayrow').querySelector('[data-sc]').value.trim(); if (!c) return toast('כותבים קודם איך להגיד'); return hear(el, { voice: voiceId(), style: ui.style, energy: ui.energy, text: c, literal: true }); }
-    if (a === 'fix-say') return fixPronunciation(document.querySelector(`[data-f="${el.dataset.t}"]`));
+    if (a === 'fix-say') return fixPronunciation(taOf(el.dataset.t));
     if (a === 'clip-redo') {
-      const ta = document.querySelector(`[data-redo="${id}"]`), c = S.clips.find((x) => x.id === id);
+      const ta = el.closest('.clip').querySelector('[data-redo]');
       if (!ta || !ta.value.trim()) return;
       if (!confirm('להקריא מחדש עם הטקסט שתוקן? זה נספר במכסה. הגרסה הקודמת נשארת בתיקייה.')) return;
-      try { await api('/api/clip/redo', { id, text: ta.value }); toast('גרסה חדשה בהכנה. היא תופיע ברשימה'); T.open[id] = false; } catch (err) { toast(err.message); }
+      try { await api('/api/clip/redo', { id, text: ta.value }); toast('גרסה חדשה בהכנה. היא תופיע ברשימה'); T.open[id] = false; T.open['s' + id] = false; delete T.redo[id]; } catch (err) { toast(err.message); }
       return refresh(true);
     }
     if (a === 'hear-music') { const sel = el.closest('[data-mroot]').querySelector('[name="m_track"]'); if (!sel.value) return toast('בוחרים קודם קטע מוזיקה'); return playTrack(sel.value); }
@@ -529,7 +774,23 @@
     const el = e.target, k = el.dataset && el.dataset.f;
     if (k === 'text') { clearTimeout(T.spTimer); T.spTimer = setTimeout(() => spokenOf(el.value), 600); ui.text = el.value; const c = document.querySelector('[data-count]'); if (c) c.textContent = el.value.length; save(); }
     if (k === 'draftText' && T.draft) { T.draft.text = el.value; clearTimeout(T.spTimer); T.spTimer = setTimeout(() => spokenOf(el.value), 600); }
-    if (k === 'openerCustom' || k === 'closerText') { ui[k] = el.value; save(); }
+    if (k === 'openerCustom' || k === 'closerText' || k === 'segName') { ui[k] = el.value; save(); }
+    if (k === 'seg') { const i = Number(el.dataset.i); ui.segs[i] = el.value; const c = document.querySelector(`[data-segcount="${i}"]`); if (c) c.textContent = el.value.length; const b = document.querySelector('[data-a="speak-segs"]'); if (b && !T.busy) b.disabled = !ui.segs.some((t) => t.trim()); save(); }
+    if (k === 'segPaste') T.paste = el.value;
+    if (el.dataset && el.dataset.redo) T.redo[el.dataset.redo] = el.value;
+  });
+  document.addEventListener('focusin', (e) => { if (e.target.dataset && e.target.dataset.f === 'seg') T.lastSeg = Number(e.target.dataset.i); });
+  // a long text pasted into a segment box: blank lines between paragraphs split it into segments by themselves
+  document.addEventListener('paste', (e) => {
+    const el = e.target; if (!el.dataset || el.dataset.f !== 'seg' || !S) return;
+    const parts = splitSegs((e.clipboardData || window.clipboardData).getData('text'));
+    if (parts.length < 2) return;
+    e.preventDefault();
+    const i = Number(el.dataset.i), l = ui.segs.slice(), head = el.value.slice(0, el.selectionStart).trim(), tail = el.value.slice(el.selectionEnd).trim();
+    parts[0] = (head ? head + ' ' : '') + parts[0]; if (tail) parts[parts.length - 1] += ' ' + tail;
+    l.splice(i, 1, ...parts);
+    const max = S.segMax || 20;
+    setSegs(l); toast(l.length > max ? `אפשר עד ${max} מקבצים בעבודה אחת. השאר לא נכנסו` : `הטקסט חולק ל-${parts.length} מקבצים`);
   });
   document.addEventListener('change', (e) => {
     const el = e.target, k = el.dataset && el.dataset.f;
@@ -553,7 +814,7 @@
       if (dk === 'category' || dk === 'on') renderDesk();
     }
   });
-  document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('details.table')) T.tableOpen = e.target.open; }, true);
+  document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('details.table')) { if (e.target.hasAttribute('data-segpaste')) T.pasteOpen = e.target.open; else T.tableOpen = e.target.open; } }, true);
   ['dragover', 'dragleave', 'drop'].forEach((ev) => document.addEventListener(ev, (e) => {
     const z = e.target.closest && e.target.closest('[data-drop]'); if (!z) return;
     e.preventDefault(); z.classList.toggle('over', ev === 'dragover');

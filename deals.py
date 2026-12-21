@@ -82,7 +82,8 @@ def clean_deal(d, i=0):
             'details': ' '.join(str(d.get('details') or '').split())[:120], 'price': _num(d.get('price')), 'unit': unit, 'qty': qty,
             'badges': [' '.join(str(b).split())[:40] for b in badges if str(b).strip()][:5],
             'limits': ' '.join(str(d.get('limits') or '').split())[:160],
-            'category': ' '.join(str(d.get('category') or 'כללי').split())[:30] or 'כללי', 'on': d.get('on') is not False}
+            'category': ' '.join(str(d.get('category') or 'כללי').split())[:30] or 'כללי', 'on': d.get('on') is not False,
+            'line': ' '.join(str(d.get('line') or '').split())[:300]}          # the person's own spoken line for this deal ('' = written automatically)
 
 
 def read_flyer(path, hint=''):
@@ -172,6 +173,20 @@ def deal_line(d):
     if d['limits']:
         bits.append(f'limits: {d["limits"]}')
     return ' | '.join(bits)
+
+
+def default_line(d):
+    """one deal said on its own, with no writer: the name and the price the way a spot says it."""
+    say = hebrew.say_price(d.get('price'), d.get('unit'))
+    qty = d.get('qty') or 1
+    if not say:
+        return d.get('name') or ''
+    return f"{d['name']}, {hebrew.num_he(qty, True) + ' ב' if qty > 1 else ''}{say}!"
+
+
+def line_of(d):
+    """what the narrator says for this deal: the person's corrected line when there is one."""
+    return d.get('line') or default_line(d)
 
 
 def _spoken(t):
