@@ -642,24 +642,70 @@ def say_check(me, b):
     return {'ok': True, 'proposals': [p for p in props if p['word'] not in known], 'cached': cached}
 
 
+def _say_listen_cache(key, value=None):
+    path = os.path.join(config.data_dir(), '_saylisten.json')
+    with LOCK:
+        try:
+            with open(path, encoding='utf-8') as f:
+                c = json.load(f)
+        except (OSError, ValueError):
+            c = {}
+        if value is None:
+            return c.get(key)
+        c[key] = value
+        for k in list(c)[:-200]:
+            del c[k]
+        with open(path + '.tmp', 'w', encoding='utf-8') as f:
+            json.dump(c, f, ensure_ascii=False)
+        os.replace(path + '.tmp', path)
+    return value
+
+
 def say_listen(me, q, stream, length):
-    """POST /api/say/listen?word=&name=rec.webm   body = a few seconds of the person saying the word."""
-    word = saying.clean((q.get('word') or [''])[0], 60)
-    ext = os.path.splitext(os.path.basename((q.get('name') or ['rec.webm'])[0]))[1].lower()
+    """POST /api/say/listen?word=&name=rec.webm&voice=&style=&energy=   body = a few seconds of the person saying the word.
+    Gemini writes up to 4 spellings, each is read by the narrator (cached), and Gemini listens to the recording and to every
+    candidate and ranks them by how close they sound (vowels, stress). Answer: options best first, each already playable (url)."""
+    import hashlib
+    g = lambda k: (q.get(k) or [''])[0]   # noqa: E731
+    word = saying.clean(g('word'), 60)
+    ext = os.path.splitext(os.path.basename(g('name') or 'rec.webm'))[1].lower()
     if not word:
         raise Refuse('כותבים קודם את המילה, ואז מקליטים איך אומרים אותה')
     if ext not in TAKE_EXT or not 0 < length <= SAY_REC_MAX:
         raise Refuse('ההקלטה לא התקבלה. מקליטים שוב, כמה שניות בלבד')
+    voice = g('voice')
+    if not engine.voice_ok(voice):
+        voice = pick_voice({})
+    style = g('style') if g('style') in engine.STYLES else 'radio'
+    energy = g('energy') if g('energy') in engine.ENERGY else 'normal'
+    folder = os.path.join(config.data_dir(), '_say')
+    os.makedirs(folder, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='ns-say-') as tmp:
         src, mp3 = os.path.join(tmp, 'in' + ext), os.path.join(tmp, 'small.mp3')
         save_body(stream, length, src)
         dur = engine.to_mp3_small(src, mp3)
         if not 0.3 <= dur <= 20:
             raise Refuse('ההקלטה קצרה או ארוכה מדי. אומרים רק את המילה, פעם או פעמיים')
+        with open(mp3, 'rb') as f:
+            rid = hashlib.sha256(f.read() + f'|{word}|{voice}|{energy}|{style}'.encode()).hexdigest()[:20]
+        hit = _say_listen_cache(rid)
+        if hit:
+            return dict(hit, ok=True, cached=True)
+        keep = os.path.join(folder, f'rec-{rid}.mp3')      # kept: the recording is the reference the candidates are measured against
+        shutil.copyfile(mp3, keep)
         res = saying.from_recording(mp3, word)
-    if not res['heard'] or not res['options']:
+    if not res['heard'] or not res['cands']:
         raise Refuse('לא שמעתי מילה ברורה. אפשר להקליט שוב, קרוב למיקרופון')
-    return dict(res, ok=True)
+    cands = []
+    for c in res['cands']:
+        r = preview(me, {'voice': voice, 'style': style, 'energy': energy, 'text': c['spoken'], 'literal': True})
+        raw = os.path.join(config.data_dir(), '_previews', r['url'].rsplit('/', 1)[1].rsplit('-', 1)[0] + '.mp3')
+        cands.append(dict(c, url=r['url'], raw=raw))
+    order, heard = saying.compare(keep, [c['raw'] for c in cands], word)
+    ranked = [dict({k: v for k, v in cands[i].items() if k != 'raw'}, heardAs=heard[i], rank=n + 1) for n, i in enumerate(order)]
+    out = {'heard': res['heard'], 'options': ranked}
+    _say_listen_cache(rid, out)
+    return dict(out, ok=True)
 
 
 # ---------------------------------------------------------------- one deal on its own: hear it, correct it

@@ -99,3 +99,33 @@ class DealLine(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Candidates(unittest.TestCase):
+    def test_up_to_four_unique_candidates_latin_inside_the_four(self):
+        res = {'niqqud': 'יוֹטְבֶתָה', 'plene': 'יוטבתה', 'latin': 'Yotveta', 'variants': ['יוט-וטה', 'יוטבתה', 'יוטבטה']}
+        c = saying.candidates(res, 'יטבתה')
+        self.assertEqual(len(c), 4)
+        self.assertEqual(len({x['spoken'] for x in c}), 4)
+        self.assertIn('Yotveta', [x['spoken'] for x in c])
+
+    def test_written_word_is_not_a_candidate(self):
+        self.assertEqual(saying.candidates({'plene': 'יטבתה', 'variants': ['יטבתה']}, 'יטבתה'), [])
+
+    def test_compare_falls_back_to_original_order(self):
+        import gemini
+        old = gemini.text
+        gemini.text = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('down'))
+        try:
+            self.assertEqual(saying.compare('a.mp3', ['b.mp3', 'c.mp3']), ([0, 1], ['', '']))
+        finally:
+            gemini.text = old
+
+    def test_compare_orders_by_the_ranking(self):
+        import gemini
+        old = gemini.text
+        gemini.text = lambda *a, **k: {'ranking': [3, 1], 'heard': ['yot-ve-ta', 'x', 'yo-ta']}
+        try:
+            self.assertEqual(saying.compare('a.mp3', ['b', 'c', 'd']), ([2, 0, 1], ['yot-ve-ta', 'x', 'yo-ta']))
+        finally:
+            gemini.text = old

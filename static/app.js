@@ -351,6 +351,8 @@
   // every row can be typed, recorded (the microphone: say the word, Gemini writes a spelling the narrator reads the same way)
   // or asked from Gemini (the usual Israeli pronunciation of a name or a brand). Nobody has to type niqqud.
   const optsHtml = (say, ops, heard) => `${say ? `<span class="hint" style="margin:0">${heard ? 'שמעתי' : 'נהגה'}: <b dir="ltr">${esc(say)}</b></span>` : ''}${(ops || []).map((o) => `<button type="button" class="chip" data-a="say-opt" data-v="${esc(o.spoken)}" title="${esc(o.kind)}. לחיצה בוחרת ומשמיעה">${esc(o.spoken)}<span class="n">${esc(o.kind)}</span></button>`).join('')}`;
+  // after a recording: up to 4 spellings already read by the narrator, ranked by how close they sound to the recording
+  const rankedHtml = (say, ops) => `${say ? `<span class="hint" style="margin:0">שמעתי: <b dir="ltr">${esc(say)}</b>. מהקרוב להקלטה אל הרחוק:</span>` : ''}${(ops || []).map((o, i) => `<span class="cand${i ? '' : ' best'}" data-url="${esc(o.url || '')}" data-v="${esc(o.spoken)}"><b>${i + 1}</b><span class="sp">${esc(o.spoken)}</span>${o.heardAs ? `<i dir="ltr" title="מה Gemini שומע בהקראה הזו">${esc(o.heardAs)}</i>` : ''}<button type="button" class="hear" data-a="say-cand" aria-label="לשמוע">▶</button><button type="button" class="hear" data-a="say-keep">שמור</button></span>`).join('')}`;
   function sayRow(r, o) {
     o = o || {};
     const [w, c] = Array.isArray(r) ? r : String(r || '').split('=');
@@ -374,8 +376,9 @@
   }
   function setOptions(row, r, heard) {
     row.querySelector('[data-sc]').value = r.options[0].spoken;
-    row.querySelector('[data-sayopts]').innerHTML = optsHtml(r.heard, r.options, heard);
+    row.querySelector('[data-sayopts]').innerHTML = r.options[0].url ? rankedHtml(r.heard, r.options) : optsHtml(r.heard, r.options, heard);
     const ck = row.querySelector('[data-ck]'); if (ck) ck.checked = true;
+    if (r.options[0].url) { A.pause(); playing = ''; A.src = r.options[0].url; A.play().catch(() => {}); return; }
     hear(row.querySelector('[data-a="say-hear"]'), wordBody(r.options[0].spoken));
   }
   // the microphone on a row: a few seconds of the person saying the word. Click again to stop (it stops by itself after 6 seconds)
@@ -398,7 +401,7 @@
       btn.innerHTML = '<span class="spin"></span>'; btn.disabled = true;
       try {
         const type = mr.mimeType || mime || 'audio/webm';
-        const r = await api(`/api/say/listen?word=${encodeURIComponent(word)}&name=rec.${type.includes('mp4') ? 'm4a' : 'webm'}`, new Blob(chunks, { type }), true);
+        const r = await api(`/api/say/listen?word=${encodeURIComponent(word)}&voice=${encodeURIComponent(voiceId() || '')}&style=${ui.style}&energy=${ui.energy}&name=rec.${type.includes('mp4') ? 'm4a' : 'webm'}`, new Blob(chunks, { type }), true);
         if (row.isConnected) setOptions(row, r, true);
       } catch (e) { toast(e.message); }
       btn.disabled = false; btn.innerHTML = old;
@@ -690,6 +693,15 @@
     if (a === 'say-add') { el.previousElementSibling.insertAdjacentHTML('beforeend', sayRow('')); return; }
     if (a === 'say-rec') return recWord(el);
     if (a === 'say-ai') return askWord(el);
+    if (a === 'say-cand') { const c = el.closest('.cand'); const row = el.closest('.sayrow'); row.querySelector('[data-sc]').value = c.dataset.v; A.pause(); playing = ''; A.src = c.dataset.url; A.play().catch(() => {}); return; }
+    if (a === 'say-keep') {
+      const c = el.closest('.cand'), row = el.closest('.sayrow'), w = row.querySelector('[data-sw]').value.trim();
+      row.querySelector('[data-sc]').value = c.dataset.v;
+      if (row.querySelector('[data-ck]')) { row.querySelector('[data-ck]').checked = true; return toast('נבחר. נשמר כשמאשרים'); }
+      if (row.closest('[data-saylist]')) { return toast('נבחר. נשמר כשלוחצים "לשמור" בתחתית'); }
+      el.disabled = true;
+      return api('/api/say/add', { word: w, spoken: c.dataset.v, profile: ui.ad }).then(() => { toast('נשמר ' + sayHome()); return refresh(false); }).catch((e) => toast(e.message)).finally(() => { el.disabled = false; });
+    }
     if (a === 'say-opt') { const row = el.closest('.sayrow'); row.querySelector('[data-sc]').value = el.dataset.v; const ck = row.querySelector('[data-ck]'); if (ck) ck.checked = true; return hear(el, wordBody(el.dataset.v)); }
     if (a === 'say-check') return sayCheckNow(el.dataset.t);
     if (a === 'seg-add') return setSegs(ui.segs.concat(''));
