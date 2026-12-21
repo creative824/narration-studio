@@ -224,7 +224,11 @@ def write_script(flyer, deals, opener='', closer='short', tone='normal', brief=F
             seen.add(ln['id'])
     if not lines:
         raise ValueError('הכתיבה נכשלה. אפשר לנסות שוב')
-    return {'opener': _spoken(res.get('opener') or opener), 'lines': lines, 'closer': '' if closer == 'none' else _spoken(res.get('closer'))}
+    store = str(flyer.get('store') or '').strip()
+    op = _spoken(opener) if opener else _spoken(res.get('opener'))      # the person's own opener is used as written
+    if store and not opener and store not in op:                        # the store's name is never dropped or changed
+        op = f'{store}!'
+    return {'opener': op, 'lines': lines, 'closer': '' if closer == 'none' else _spoken(res.get('closer'))}
 
 
 def budget(seconds, rate=WORDS_PER_SEC, pad=0.48):
@@ -270,10 +274,22 @@ REVIEW_PROMPT = '''אתה עורך לשון ומפיק של פרסומות רד�
 {text}'''
 
 
-def review(text, deals=None, seconds=0, rate=WORDS_PER_SEC, lines=None):
+def protected_names(flyer, deals):
+    """names that no rewrite may change: the store and every product / brand name in the deals."""
+    out = [str((flyer or {}).get('store') or '').strip()] + [str(d.get('name') or '').strip() for d in deals or []]
+    return [n for n in dict.fromkeys(out) if len(n) >= 2]
+
+
+def keeps_names(before, after, keep):
+    """True when every protected name that is in `before` is still, unchanged, in `after`."""
+    return all(n in after for n in keep or [] if n in before)
+
+
+def review(text, deals=None, seconds=0, rate=WORDS_PER_SEC, lines=None, keep=None, notes_only=False):
     """Gemini reads the copy before the narrator does -> {fixed, notes, ok}. deals: the flyer deals the copy is about
     (prices are checked against them). lines: the copy as separate lines that must come back line for line (then
-    'fixed' is a list). Never raises: with no answer the text goes on as it is, and the note says so."""
+    'fixed' is a list). keep: names (store, brands, products) that must survive; a rewrite that changes one is dropped.
+    notes_only: Gemini may comment but the text is never replaced. Never raises: with no answer the text goes on as it is, and the note says so."""
     if lines is not None:
         lines = [' '.join(str(x or '').split()) or '-' for x in lines]
         text = '\n'.join(lines)
@@ -292,13 +308,17 @@ def review(text, deals=None, seconds=0, rate=WORDS_PER_SEC, lines=None):
         if lines is not None:
             got = [_spoken(x) for x in str(res.get('fixed') or '').split('\n') if x.strip()]
             notes = [' '.join(str(n).split())[:200] for n in (res.get('notes') or []) if str(n).strip()][:8]
+            if len(got) == len(lines):                  # a line that lost a store / brand name stays as it was written
+                got = [a if keeps_names(b, a, keep) else b for a, b in zip(got, lines)]
             if len(got) != len(lines) or any(not 0.5 < len(a) / max(1, len(b)) < 1.8 for a, b in zip(got, lines)):
                 return {'fixed': lines, 'notes': ['הבודק לא החזיר את המלל שורה מול שורה, אז הוא נשאר כפי שנכתב. כדאי לקרוא אותו לפני ההפקה.'], 'ok': False}
             return {'fixed': got, 'notes': notes, 'ok': res.get('ok') is not False}
         fixed = _spoken(res.get('fixed') or '')
         notes = [' '.join(str(n).split())[:200] for n in (res.get('notes') or []) if str(n).strip()][:8]
         tags = lambda t: sorted(re.findall(r'\[[^\]]{1,40}\]', t))   # noqa: E731
-        if not fixed or not 0.6 < len(fixed) / max(1, len(text)) < 1.6 or tags(fixed) != tags(text):
+        if notes_only:
+            return {'fixed': text, 'notes': notes, 'ok': res.get('ok') is not False}
+        if not fixed or not keeps_names(text, fixed, keep) or not 0.6 < len(fixed) / max(1, len(text)) < 1.6 or tags(fixed) != tags(text):
             return {'fixed': text, 'notes': notes + ['התיקון של הבודק נדחה כי שינה את המלל יותר מדי. המלל נשאר כפי שנכתב.'], 'ok': False}
         return {'fixed': fixed, 'notes': notes, 'ok': res.get('ok') is not False}
     except Exception:  # noqa: BLE001

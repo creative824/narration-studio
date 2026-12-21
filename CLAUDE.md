@@ -10,7 +10,7 @@ Four ways in, one list of finished clips:
    unit, badges such as "הכי זול בעיר", limits, category). The person picks categories, an opener, a length (10/15/20/30 s)
    and how many deals (or "as many as fit"). Gemini writes one spoken line per deal, a second Gemini pass reviews the
    copy against the flyer, the system fits the number of lines to the length, the narrator reads, the audio is mastered.
-2. **Text → narration.** Free text, reviewed by Gemini (Hebrew, numbers and prices in words), read and mastered.
+2. **Text → narration.** Free text read exactly as written (reading rules + pronunciation rows, no Gemini rewrite), mastered. In the flyer flow the reviewer may not change store / brand names (`deals.keeps_names`) and prices come from `hebrew.say_price`.
 3. **Segments ("מקבצים") → a clip per segment.** A box per segment with "+" to add, ↑ ↓ ✕ to reorder / remove; a long text pasted
    into a box (or into "טקסט ארוך אחד") is split on blank lines (`hebrew.split_segments`). `POST /api/segments` makes ONE folder with
    `<folder> - מקבץ 01.wav/.mp3 ...`; each segment is a clip of its own (play, download, `clip/redo` → ` v2`, `segment/retry` after a failure),

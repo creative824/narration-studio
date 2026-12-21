@@ -333,17 +333,14 @@ def clip_from_text(me, b):
                     style=b.get('style') if b.get('style') in engine.STYLES else 'radio', energy=b.get('energy') if b.get('energy') in engine.ENERGY else 'normal')
 
     def work():
-        step(me, clip, 'בודק את המלל')
-        rv = dealsmod.review(text)
-        update_item(me['name'], 'clips', clip['id'], notes=rv['notes'], reviewOk=rv['ok'])
-        spoken = apply_say(rv['fixed'], profile, me)
+        spoken = apply_say(text, profile, me)      # read exactly as written: reading rules + pronunciation rows, no model rewrite
         folder = job_folder(profile, clip['name'])
         with tempfile.TemporaryDirectory(prefix='ns-') as tmp:
             raw = os.path.join(tmp, 'raw.mp3')
             step(me, clip, 'הקריין מקריא')
             say_paid(me, spoken, voice, raw, clip['energy'])
             step(me, clip, 'מאסטרינג')
-            st = finish(me, clip, folder, raw, text, spoken, {'review_notes': rv['notes']}, music=music)
+            st = finish(me, clip, folder, raw, text, spoken, {}, music=music)
         done(me, clip, folder, st, spoken=spoken, musicOpts=music)
     guard(me, clip, work)
     return {'ok': True, 'id': clip['id']}
@@ -383,9 +380,12 @@ def make_script(me, b):
     if closer == 'custom':
         script['closer'] = hebrew.prepare(' '.join(str(b.get('closerText') or '').split())[:160])[0] if b.get('closerText') else ''
     # the review before the narrator: Hebrew, numbers in words, every price against the flyer; line for line
-    rv = dealsmod.review('', pool, lines=[script['opener']] + [ln['text'] for ln in script['lines']] + [script['closer']])
+    keep = dealsmod.protected_names(flyer, pool)
+    rv = dealsmod.review('', pool, lines=[script['opener']] + [ln['text'] for ln in script['lines']] + [script['closer']], keep=keep)
     fx = rv['fixed']
     script['opener'], script['closer'] = ('' if fx[0] == '-' else fx[0]), ('' if fx[-1] == '-' else fx[-1])
+    if b.get('opener'):                                          # the person's own opener is never rewritten
+        script['opener'] = dealsmod._spoken(b['opener'])
     for ln, t in zip(script['lines'], fx[1:-1]):
         if ln.get('own') or (ln.get('say') and ln['say'] not in t):   # a reviewer may polish the wording, never the price or a corrected line
             continue
@@ -445,7 +445,8 @@ def clip_from_flyer(me, b):
                 text = edited or dealsmod.join(script, k)
                 if edited and tries == 1:                     # copy changed by hand is read by the reviewer again
                     step(me, clip, 'בודק את המלל')
-                    rv = dealsmod.review(edited, [d for d in fl['deals'] if d.get('on') is not False][:40], seconds, rate)
+                    rv = dealsmod.review(edited, [d for d in fl['deals'] if d.get('on') is not False][:40], seconds, rate,
+                                         keep=dealsmod.protected_names(fl, fl['deals']), notes_only=True)
                     notes[:] = rv['notes']
                     fixed[0] = rv['fixed']
                 spoken = apply_say(fixed[0] if edited else text, profile, me)
